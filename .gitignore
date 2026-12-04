@@ -14,3 +14,4 @@ dist/
 # Local environment files hold secrets.
 .env
 /files/
+*.tsbuildinfo
