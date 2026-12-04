@@ -1,0 +1,17 @@
+# Local LiveKit for Vesper development.
+#
+#   docker compose up -d livekit
+#
+# Host networking is what LiveKit's deploy guide recommends: WebRTC needs the
+# UDP port range reachable without NAT rewriting. The server keys in
+# livekit.yaml must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET for the Vesper
+# server (see .env.example). Webhooks go to the Vesper server on 127.0.0.1:8080.
+services:
+  livekit:
+    # Pinned to the version and digest the server was tested with. Bump both together.
+    image: livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    restart: unless-stopped

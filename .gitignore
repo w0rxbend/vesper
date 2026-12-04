@@ -1,0 +1,16 @@
+/out/
+/.bsp/
+/.metals/
+/.bloop/
+/.idea/
+/vesper.sqlite
+/vesper.sqlite-wal
+/vesper.sqlite-shm
+node_modules/
+dist/
+/web/test-results/
+/web/playwright-report/
+
+# Local environment files hold secrets.
+.env
+/files/

@@ -1,0 +1,40 @@
+//| mill-version: 1.1.10
+//| mill-jvm-version: system
+package build
+
+import mill.*
+import mill.javalib.DepSyntax
+import mill.scalalib.ScalaModule
+import mill.scalalib.TestModule
+
+object server extends ScalaModule {
+  def scalaVersion = "3.3.9"
+  def scalacOptions = Seq(
+    "-release",
+    "17",
+    "-deprecation",
+    "-feature",
+    "-unchecked",
+    "-Werror",
+  )
+  def mvnDeps = Seq(
+    mvn"org.apache.pekko::pekko-actor-typed:2.0.0",
+    mvn"org.apache.pekko::pekko-http:2.0.0",
+    mvn"org.apache.pekko::pekko-stream:2.0.0",
+    // Pekko Typed logs through SLF4J; without a backend every actor log line is dropped.
+    mvn"org.apache.pekko::pekko-slf4j:2.0.0",
+    mvn"ch.qos.logback:logback-classic:1.5.37",
+    mvn"org.xerial:sqlite-jdbc:3.54.1.0",
+    mvn"org.bouncycastle:bcprov-jdk18on:1.80",
+    mvn"com.lihaoyi::upickle:4.1.0",
+    mvn"io.livekit:livekit-server:0.10.0",
+  )
+  def mainClass = Some("com.worxbend.vesper.App")
+
+  object test extends ScalaTests, TestModule.Munit {
+    def mvnDeps = Seq(
+      mvn"org.scalameta::munit:1.1.1",
+      mvn"com.auth0:java-jwt:4.5.0",
+    )
+  }
+}

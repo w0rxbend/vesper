@@ -1,0 +1,26 @@
+# LiveKit server configuration for local development.
+# These keys are public development values. Never reuse them in production:
+# generate a new key and a secret of at least 32 random characters.
+port: 7880
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  devkey: vesper-dev-secret-change-me-0123456789abcdef
+webhook:
+  # Must be one of the keys above; LiveKit signs each webhook with its secret.
+  api_key: devkey
+  urls:
+    - http://127.0.0.1:8080/api/livekit/webhook
+room:
+  # Close a room 20 s after the last participant leaves; Vesper ends the call
+  # on participant_left already, this only frees LiveKit's resources.
+  departure_timeout: 20
+  empty_timeout: 300
+logging:
+  level: info
