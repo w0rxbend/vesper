@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vesper call room</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#07080d}
+a{color:#c9b8ff}a:hover{color:#ffffff}
+.ib{width:44px;height:44px;border-radius:14px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);color:#c7cad6;display:grid;place-items:center;cursor:pointer}
+.ib:hover{background:rgba(255,255,255,.1);color:#fff}
+.ib svg,.cb svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.cb{width:52px;height:52px;border-radius:18px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.06);color:#eef0f6;display:grid;place-items:center;cursor:pointer}
+.cb:hover{background:rgba(255,255,255,.14)}
+.cb[aria-pressed="true"]{background:#f4f1ff;color:#14111f}
+.msg{display:flex;gap:10px;align-items:flex-start}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(124,92,255,.55)}100%{box-shadow:0 0 0 18px rgba(124,92,255,0)}}
+</style>
+</helmet>
+<div style="min-height:100vh;box-sizing:border-box;padding:28px;font-family:Inter,system-ui,sans-serif;color:#eef0f6;background:radial-gradient(60rem 40rem at 0% 0%,#3b1d8f 0%,transparent 60%),radial-gradient(50rem 36rem at 100% 100%,#c2264f 0%,transparent 60%),radial-gradient(40rem 30rem at 85% 10%,#1b3a8f 0%,transparent 55%),#07080d">
+<div style="display:flex;flex-wrap:wrap;gap:0;min-height:calc(100vh - 56px);border-radius:28px;overflow:hidden;background:rgba(12,13,20,.78);border:1px solid rgba(255,255,255,.08);box-shadow:0 40px 120px rgba(0,0,0,.55);backdrop-filter:blur(24px)">
+
+<nav aria-label="Main" style="flex:0 0 76px;display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px 0;border-right:1px solid rgba(255,255,255,.06)">
+<div aria-hidden="true" style="width:40px;height:40px;border-radius:13px;background:conic-gradient(from 200deg,#7c5cff,#ff5a7a,#ffb04a,#7c5cff);display:grid;place-items:center;font-family:'Space Grotesk';font-weight:700;color:#0b0a12;margin-bottom:14px">V</div>
+<a class="ib" href="#" aria-label="Home"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></a>
+<a class="ib" href="#" aria-label="Rooms" style="background:rgba(124,92,255,.22);color:#fff;border-color:rgba(124,92,255,.5)"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></a>
+<a class="ib" href="#" aria-label="People"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 9M22 21a7 7 0 0 0-4-6.3"/></svg></a>
+<div style="flex:1"></div>
+<button class="ib" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+<div aria-label="Signed in as Mira" style="width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#ffb04a,#ff5a7a);display:grid;place-items:center;font-weight:600;font-size:14px;color:#1a0d12">MI</div>
+</nav>
+
+<main style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;padding:22px 26px 24px">
+<header style="display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px">
+<h1 style="margin:0;font-family:'Space Grotesk',sans-serif;font-weight:600;font-size:24px;letter-spacing:-.01em">Design sprint</h1>
+<span style="padding:5px 11px;border-radius:999px;background:rgba(52,211,153,.14);color:#6ee7b7;font-size:12px;font-weight:600">Group · 4 of 8 members</span>
+<span style="display:inline-flex;align-items:center;gap:8px;padding:5px 11px;border-radius:999px;background:rgba(255,90,122,.14);color:#ff9fb2;font-size:12px;font-weight:600"><span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;background:#ff5a7a"></span>Video call · 12:04</span>
+<div style="flex:1"></div>
+<div role="group" aria-label="Layout" style="display:flex;gap:6px;padding:4px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.06)">
+<button onClick="{{ setGrid }}" aria-pressed="{{ gridPressed }}" style="padding:7px 12px;border-radius:10px;border:0;font:500 13px Inter;cursor:pointer;background:{{ gridBg }};color:{{ gridFg }}">Grid</button>
+<button onClick="{{ setFocus }}" aria-pressed="{{ focusPressed }}" style="padding:7px 12px;border-radius:10px;border:0;font:500 13px Inter;cursor:pointer;background:{{ focusBg }};color:{{ focusFg }}">Speaker</button>
+</div>
+<button class="ib" aria-label="Invite a contact"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M19 8v6M16 11h6"/></svg></button>
+</header>
+
+<sc-if value="{{ isGrid }}" hint-placeholder-val="{{ true }}">
+<section aria-label="Call stage" style="flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px;margin:20px 0;min-height:420px">
+<sc-for list="{{ tiles }}" as="t" hint-placeholder-count="4">
+<figure style="position:relative;margin:0;border-radius:24px;overflow:hidden;min-height:200px;background:{{ t.bg }};border:2px solid {{ t.border }}">
+<div style="position:absolute;inset:0;display:grid;place-items:center">
+<div style="width:96px;height:96px;border-radius:50%;display:grid;place-items:center;font-family:'Space Grotesk';font-weight:600;font-size:30px;color:#fff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);animation:{{ t.anim }}">{{ t.initials }}</div>
+</div>
+<figcaption style="position:absolute;left:12px;bottom:12px;display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:12px;background:rgba(8,9,14,.62);backdrop-filter:blur(10px);font-size:13px;font-weight:500">{{ t.name }}<span style="font-size:11px;color:#aab0c0">{{ t.note }}</span></figcaption>
+<span style="position:absolute;right:12px;top:12px;padding:5px 9px;border-radius:10px;background:rgba(8,9,14,.62);font-size:11px;color:{{ t.micColor }}">{{ t.mic }}</span>
+</figure>
+</sc-for>
+</section>
+</sc-if>
+<sc-if value="{{ isFocus }}" hint-placeholder-val="{{ false }}">
+<section aria-label="Call stage" style="flex:1;display:flex;flex-direction:column;gap:14px;margin:20px 0;min-height:420px">
+<figure style="position:relative;margin:0;flex:1;min-height:320px;border-radius:24px;overflow:hidden;background:linear-gradient(140deg,#1c2a6b,#3b1d8f 55%,#6b1f5a);border:2px solid #7c5cff">
+<div style="position:absolute;inset:0;display:grid;place-items:center;color:#c9b8ff;font-size:14px">Shared screen · Oleh's window</div>
+<figcaption style="position:absolute;left:14px;bottom:14px;padding:6px 10px;border-radius:12px;background:rgba(8,9,14,.62);font-size:13px">Oleh is presenting</figcaption>
+</figure>
+<div style="display:flex;gap:12px;flex-wrap:wrap">
+<sc-for list="{{ tiles }}" as="t" hint-placeholder-count="4">
+<div style="width:150px;height:92px;border-radius:16px;background:{{ t.bg }};border:2px solid {{ t.border }};display:grid;place-items:center;font-weight:600">{{ t.initials }}</div>
+</sc-for>
+</div>
+</section>
+</sc-if>
+
+<div role="toolbar" aria-label="Call controls" style="align-self:center;display:flex;align-items:center;gap:10px;padding:10px;border-radius:24px;background:rgba(20,21,32,.9);border:1px solid rgba(255,255,255,.08);box-shadow:0 20px 50px rgba(0,0,0,.45)">
+<button class="cb" onClick="{{ toggleMic }}" aria-pressed="{{ micOff }}" aria-label="{{ micLabel }}"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/><sc-if value="{{ micOff }}" hint-placeholder-val="{{ false }}"><path d="M3 3l18 18"/></sc-if></svg></button>
+<button class="cb" onClick="{{ toggleCam }}" aria-pressed="{{ camOff }}" aria-label="{{ camLabel }}"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-4v12l-6-4"/><sc-if value="{{ camOff }}" hint-placeholder-val="{{ false }}"><path d="M3 3l18 18"/></sc-if></svg></button>
+<button class="cb" aria-label="Share screen"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M12 7v6M9 10l3-3 3 3"/></svg></button>
+<button class="cb" aria-label="Audio and video devices"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+<span aria-hidden="true" style="width:1px;height:30px;background:rgba(255,255,255,.1);margin:0 4px"></span>
+<button style="height:52px;padding:0 22px;border-radius:18px;border:0;background:#ff4d6d;color:#1a0509;font:600 15px Inter;display:flex;align-items:center;gap:10px;cursor:pointer"><svg viewBox="0 0 24 24" style="width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round"><path d="M3 15c5-5 13-5 18 0l-2.5 2.5-3-2v-2.5a9 9 0 0 0-7 0v2.5l-3 2z"/></svg>Leave</button>
+</div>
+</main>
+
+<aside aria-label="Room log" style="flex:1 1 360px;max-width:420px;min-width:300px;display:flex;flex-direction:column;background:rgba(255,255,255,.025);border-left:1px solid rgba(255,255,255,.06)">
+<div style="display:flex;align-items:center;gap:12px;padding:20px 20px 14px">
+<h2 style="margin:0;font-family:'Space Grotesk';font-size:17px;font-weight:600">Room log</h2>
+<div style="display:flex;margin-left:auto">
+<sc-for list="{{ tiles }}" as="t" hint-placeholder-count="4"><span style="width:30px;height:30px;border-radius:50%;margin-left:-8px;border:2px solid #12131c;background:{{ t.bg }};display:grid;place-items:center;font-size:11px;font-weight:600">{{ t.initials }}</span></sc-for>
+</div>
+</div>
+<ol style="list-style:none;margin:0;padding:6px 20px 16px;display:flex;flex-direction:column;gap:16px;flex:1;overflow:auto">
+<li style="align-self:center;font-size:12px;color:#9aa1b5;padding:6px 12px;border-radius:999px;background:rgba(255,255,255,.04)">Mira started a video call · 10:42</li>
+<li class="msg"><span style="flex:0 0 32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#2dd4bf,#3b82f6);display:grid;place-items:center;font-size:12px;font-weight:600">OL</span><div style="min-width:0"><div style="font-size:12px;color:#9aa1b5">Oleh · 10:44</div><p style="margin:4px 0 0;padding:10px 13px;border-radius:4px 16px 16px 16px;background:rgba(255,255,255,.06);font-size:14px;line-height:1.5">Sharing the <strong>onboarding flow</strong> now. Check step 3.</p></div></li>
+<li class="msg"><span style="flex:0 0 32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#a78bfa,#ec4899);display:grid;place-items:center;font-size:12px;font-weight:600">SA</span><div style="min-width:0"><div style="font-size:12px;color:#9aa1b5">Sasha · 10:45</div><a href="#" style="margin-top:4px;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.06);text-decoration:none;color:#eef0f6"><span style="width:36px;height:36px;border-radius:10px;background:rgba(124,92,255,.25);display:grid;place-items:center;font-size:11px;font-weight:600;color:#c9b8ff">PDF</span><span style="font-size:13px">sprint-notes.pdf<br><span style="color:#9aa1b5;font-size:12px">1.8 MB</span></span></a></div></li>
+<li class="msg" style="flex-direction:row-reverse"><div style="min-width:0;display:flex;flex-direction:column;align-items:flex-end"><div style="font-size:12px;color:#9aa1b5">You · 10:46</div><p style="margin:4px 0 0;padding:10px 13px;border-radius:16px 4px 16px 16px;background:#7c5cff;color:#fff;font-size:14px;line-height:1.5">Step 3 needs a skip link. I'll draft it.</p></div></li>
+</ol>
+<form style="margin:0 16px 16px;padding:10px;border-radius:18px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px">
+<label for="compose" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Message</label>
+<textarea id="compose" rows="2" placeholder="Write to the room. **bold**, _italic_, `code`" style="resize:none;border:0;background:transparent;color:#eef0f6;font:14px/1.5 Inter;outline:none"></textarea>
+<div style="display:flex;align-items:center;gap:6px">
+<button type="button" class="ib" style="width:36px;height:36px;border-radius:11px" aria-label="Attach a file"><svg viewBox="0 0 24 24"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg></button>
+<span style="font-size:12px;color:#8b92a6">Up to 25 MB</span>
+<button type="submit" aria-label="Send" style="margin-left:auto;width:40px;height:40px;border-radius:13px;border:0;background:#7c5cff;color:#fff;display:grid;place-items:center;cursor:pointer"><svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg></button>
+</div>
+</form>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#7c5cff","options":["#7c5cff","#3b82f6","#ec4899"]},"$preview":{"width":1440,"height":920}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { view: 'grid', mic: false, cam: false }; }
+  renderVals() {
+    const a = this.props.accent ?? '#7c5cff';
+    const s = this.state;
+    const tiles = [
+      { initials: 'MI', name: 'Mira', note: 'You', bg: 'linear-gradient(140deg,#4c1d95,#be185d)', border: a, anim: 'ring 1.4s ease-out infinite', mic: s.mic ? 'Muted' : 'Speaking', micColor: s.mic ? '#ff9fb2' : '#6ee7b7' },
+      { initials: 'OL', name: 'Oleh', note: 'Presenting', bg: 'linear-gradient(140deg,#0f766e,#1d4ed8)', border: 'transparent', anim: 'none', mic: 'Mic on', micColor: '#c7cad6' },
+      { initials: 'SA', name: 'Sasha', note: '', bg: 'linear-gradient(140deg,#7c2d12,#a21caf)', border: 'transparent', anim: 'none', mic: 'Muted', micColor: '#ff9fb2' },
+      { initials: 'DM', name: 'Dmytro', note: 'Camera off', bg: 'linear-gradient(140deg,#1e293b,#334155)', border: 'transparent', anim: 'none', mic: 'Mic on', micColor: '#c7cad6' }
+    ];
+    const g = s.view === 'grid';
+    return {
+      tiles, isGrid: g, isFocus: !g,
+      gridPressed: g ? 'true' : 'false', focusPressed: g ? 'false' : 'true',
+      gridBg: g ? a : 'transparent', gridFg: g ? '#fff' : '#aab0c0',
+      focusBg: g ? 'transparent' : a, focusFg: g ? '#aab0c0' : '#fff',
+      setGrid: () => this.setState({ view: 'grid' }), setFocus: () => this.setState({ view: 'focus' }),
+      micOff: s.mic, camOff: s.cam,
+      micLabel: s.mic ? 'Unmute microphone' : 'Mute microphone', camLabel: s.cam ? 'Turn camera on' : 'Turn camera off',
+      toggleMic: () => this.setState({ mic: !s.mic }), toggleCam: () => this.setState({ cam: !s.cam })
+    };
+  }
+}
+</script>
+</body>
+</html>

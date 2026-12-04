@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vesper sign in</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#07080d}
+a{color:#c9b8ff}a:hover{color:#ffffff}
+.f{display:flex;flex-direction:column;gap:6px}
+.f label{font-size:13px;color:#aab0c0;font-weight:500}
+.f input{padding:13px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#eef0f6;font:15px Inter;outline:none}
+.f input:focus{border-color:#7c5cff;box-shadow:0 0 0 4px rgba(124,92,255,.25)}
+</style>
+</helmet>
+<div style="min-height:100vh;box-sizing:border-box;padding:28px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:56px;font-family:Inter,system-ui,sans-serif;color:#eef0f6;background:radial-gradient(56rem 40rem at 10% 20%,#3b1d8f 0%,transparent 60%),radial-gradient(48rem 34rem at 90% 90%,#c2264f 0%,transparent 60%),#07080d">
+<div style="flex:1 1 420px;max-width:520px;display:flex;flex-direction:column;gap:22px">
+<div aria-hidden="true" style="width:56px;height:56px;border-radius:18px;background:conic-gradient(from 200deg,#7c5cff,#ff5a7a,#ffb04a,#7c5cff);display:grid;place-items:center;font-family:'Space Grotesk';font-weight:700;font-size:24px;color:#0b0a12">V</div>
+<h1 style="margin:0;font-family:'Space Grotesk';font-weight:600;font-size:56px;line-height:1.02;letter-spacing:-.03em;text-wrap:balance">A standing room for the people you trust.</h1>
+<p style="margin:0;font-size:18px;line-height:1.55;color:#c7cad6;max-width:44ch">Contacts first. Rooms of up to eight. Voice, video, and screen share, with a written log that stays after the call.</p>
+</div>
+<form aria-labelledby="si" style="flex:0 1 420px;display:flex;flex-direction:column;gap:18px;padding:34px;border-radius:28px;background:rgba(12,13,20,.82);border:1px solid rgba(255,255,255,.09);box-shadow:0 40px 120px rgba(0,0,0,.55)">
+<div role="tablist" aria-label="Account" style="display:flex;gap:6px;padding:4px;border-radius:14px;background:rgba(255,255,255,.05)">
+<button type="button" role="tab" aria-selected="{{ inSel }}" onClick="{{ toIn }}" style="flex:1;padding:10px;border-radius:10px;border:0;font:600 14px Inter;cursor:pointer;background:{{ inBg }};color:{{ inFg }}">Sign in</button>
+<button type="button" role="tab" aria-selected="{{ upSel }}" onClick="{{ toUp }}" style="flex:1;padding:10px;border-radius:10px;border:0;font:600 14px Inter;cursor:pointer;background:{{ upBg }};color:{{ upFg }}">Create account</button>
+</div>
+<h2 id="si" style="margin:0;font-family:'Space Grotesk';font-size:24px;font-weight:600">{{ heading }}</h2>
+<div class="f"><label for="em">Email</label><input id="em" type="email" autocomplete="email" placeholder="you@example.com"></div>
+<sc-if value="{{ isUp }}" hint-placeholder-val="{{ false }}">
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+<div class="f"><label for="hd">Handle</label><input id="hd" placeholder="mira_k" autocomplete="username"></div>
+<div class="f"><label for="dn">Display name</label><input id="dn" placeholder="Mira" autocomplete="nickname"></div>
+</div>
+</sc-if>
+<div class="f"><label for="pw">Password</label><input id="pw" type="password" autocomplete="current-password" placeholder="10 characters or more"></div>
+<button type="submit" style="padding:14px;border-radius:14px;border:0;background:#7c5cff;color:#fff;font:600 15px Inter;cursor:pointer;box-shadow:0 12px 30px rgba(124,92,255,.4)">{{ cta }}</button>
+<p role="status" style="margin:0;font-size:13px;color:#9aa1b5">Your email is never shown in search.</p>
+</form>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { up: false }; }
+  renderVals() {
+    const up = this.state.up;
+    return {
+      isUp: up, heading: up ? 'Create your account' : 'Welcome back', cta: up ? 'Create account' : 'Sign in',
+      inSel: up ? 'false' : 'true', upSel: up ? 'true' : 'false',
+      inBg: up ? 'transparent' : '#f4f1ff', inFg: up ? '#aab0c0' : '#14111f',
+      upBg: up ? '#f4f1ff' : 'transparent', upFg: up ? '#14111f' : '#aab0c0',
+      toIn: () => this.setState({ up: false }), toUp: () => this.setState({ up: true })
+    };
+  }
+}
+</script>
+</body>
+</html>

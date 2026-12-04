@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vesper home</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#07080d}
+a{color:#c9b8ff}a:hover{color:#ffffff}
+.ib{width:44px;height:44px;border-radius:14px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.04);color:#c7cad6;display:grid;place-items:center;cursor:pointer}
+.ib svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.card{display:flex;flex-direction:column;gap:14px;padding:18px;border-radius:22px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);text-decoration:none;color:#eef0f6}
+.card:hover{background:rgba(255,255,255,.07);border-color:rgba(124,92,255,.45)}
+.pill{padding:8px 14px;border-radius:12px;border:0;font:600 13px Inter;cursor:pointer}
+</style>
+</helmet>
+<div style="min-height:100vh;box-sizing:border-box;padding:28px;font-family:Inter,system-ui,sans-serif;color:#eef0f6;background:radial-gradient(60rem 40rem at 0% 0%,#3b1d8f 0%,transparent 60%),radial-gradient(50rem 36rem at 100% 100%,#c2264f 0%,transparent 60%),#07080d">
+<div style="display:flex;flex-wrap:wrap;min-height:calc(100vh - 56px);border-radius:28px;overflow:hidden;background:rgba(12,13,20,.8);border:1px solid rgba(255,255,255,.08);box-shadow:0 40px 120px rgba(0,0,0,.55)">
+
+<nav aria-label="Main" style="flex:0 0 76px;display:flex;flex-direction:column;align-items:center;gap:12px;padding:22px 0;border-right:1px solid rgba(255,255,255,.06)">
+<div aria-hidden="true" style="width:40px;height:40px;border-radius:13px;background:conic-gradient(from 200deg,#7c5cff,#ff5a7a,#ffb04a,#7c5cff);display:grid;place-items:center;font-family:'Space Grotesk';font-weight:700;color:#0b0a12;margin-bottom:14px">V</div>
+<a class="ib" href="#" aria-label="Home" style="background:rgba(124,92,255,.22);color:#fff;border-color:rgba(124,92,255,.5)"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></a>
+<a class="ib" href="#" aria-label="Rooms"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></a>
+<a class="ib" href="#" aria-label="People"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 9M22 21a7 7 0 0 0-4-6.3"/></svg></a>
+</nav>
+
+<main style="flex:999 1 560px;min-width:0;padding:30px 32px;display:flex;flex-direction:column;gap:28px">
+<header style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:16px">
+<div><p style="margin:0;color:#9aa1b5;font-size:14px">Good evening, Mira</p>
+<h1 style="margin:4px 0 0;font-family:'Space Grotesk';font-weight:600;font-size:34px;letter-spacing:-.02em">Your rooms</h1></div>
+<div style="flex:1"></div>
+<button class="pill" style="background:#7c5cff;color:#fff;padding:12px 18px;border-radius:14px">New room</button>
+</header>
+
+<section aria-label="Call in progress" style="display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:18px 20px;border-radius:22px;background:linear-gradient(110deg,rgba(124,92,255,.28),rgba(255,77,109,.18));border:1px solid rgba(124,92,255,.45)">
+<span aria-hidden="true" style="width:12px;height:12px;border-radius:50%;background:#ff4d6d;box-shadow:0 0 0 6px rgba(255,77,109,.2)"></span>
+<div style="flex:1;min-width:200px"><strong style="font-size:15px">Design sprint is on a video call</strong><div style="font-size:13px;color:#c7cad6">Mira, Oleh, and Sasha are in · started 12 min ago</div></div>
+<a href="Main.dc.html" style="padding:11px 18px;border-radius:14px;background:#f4f1ff;color:#14111f;font-weight:600;font-size:14px;text-decoration:none">Join call</a>
+</section>
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px">
+<a class="card" href="Main.dc.html">
+<div style="display:flex;align-items:center;gap:10px"><span style="width:42px;height:42px;border-radius:14px;background:linear-gradient(140deg,#4c1d95,#be185d);display:grid;place-items:center;font-family:'Space Grotesk';font-weight:600">DS</span><div><strong style="font-size:16px">Design sprint</strong><div style="font-size:12px;color:#9aa1b5">Group · 4 members</div></div><span style="margin-left:auto;font-size:11px;font-weight:600;color:#ff9fb2;padding:4px 9px;border-radius:999px;background:rgba(255,77,109,.16)">Live</span></div>
+<p style="margin:0;font-size:14px;color:#c7cad6;line-height:1.5">You: Step 3 needs a skip link. I'll draft it.</p>
+</a>
+<a class="card" href="#">
+<div style="display:flex;align-items:center;gap:10px"><span style="width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#2dd4bf,#3b82f6);display:grid;place-items:center;font-weight:600">OL</span><div><strong style="font-size:16px">Oleh</strong><div style="font-size:12px;color:#9aa1b5">Direct room</div></div><span style="margin-left:auto;font-size:12px;color:#9aa1b5">Yesterday</span></div>
+<p style="margin:0;font-size:14px;color:#c7cad6;line-height:1.5">Voice call · 34 min</p>
+</a>
+<a class="card" href="#">
+<div style="display:flex;align-items:center;gap:10px"><span style="width:42px;height:42px;border-radius:14px;background:linear-gradient(140deg,#7c2d12,#a21caf);display:grid;place-items:center;font-family:'Space Grotesk';font-weight:600">BC</span><div><strong style="font-size:16px">Book club</strong><div style="font-size:12px;color:#9aa1b5">Group · 7 members</div></div><span style="margin-left:auto;font-size:12px;color:#9aa1b5">Mon</span></div>
+<p style="margin:0;font-size:14px;color:#c7cad6;line-height:1.5">Sasha shared chapter-9.pdf</p>
+</a>
+</div>
+
+<section aria-labelledby="inv" style="display:flex;flex-direction:column;gap:12px">
+<h2 id="inv" style="margin:0;font-family:'Space Grotesk';font-size:18px;font-weight:600">Room invites</h2>
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:14px 16px;border-radius:18px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07)">
+<div style="flex:1;min-width:200px;font-size:14px"><strong>Dmytro</strong> invited you to <strong>Weekend hikes</strong></div>
+<button class="pill" style="background:rgba(255,255,255,.08);color:#eef0f6">Decline</button>
+<button class="pill" style="background:#7c5cff;color:#fff">Accept</button>
+</div>
+</section>
+</main>
+
+<aside aria-label="People" style="flex:1 1 340px;max-width:400px;min-width:290px;padding:30px 22px;display:flex;flex-direction:column;gap:22px;background:rgba(255,255,255,.025);border-left:1px solid rgba(255,255,255,.06)">
+<h2 style="margin:0;font-family:'Space Grotesk';font-size:20px;font-weight:600">People</h2>
+<div style="display:flex;flex-direction:column;gap:6px">
+<label for="find" style="font-size:13px;color:#aab0c0">Find by handle or display name</label>
+<input id="find" placeholder="@handle" style="padding:12px 14px;border-radius:14px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);color:#eef0f6;font:14px Inter;outline:none">
+</div>
+<section aria-labelledby="req" style="display:flex;flex-direction:column;gap:10px">
+<h3 id="req" style="margin:0;font-size:13px;color:#aab0c0;font-weight:600;letter-spacing:.04em;text-transform:uppercase">Contact requests</h3>
+<div style="display:flex;align-items:center;gap:10px"><span style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#f59e0b,#ef4444);display:grid;place-items:center;font-size:12px;font-weight:600">KA</span><div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:500">Kateryna</div><div style="font-size:12px;color:#9aa1b5">@kat_w</div></div><button class="pill" style="background:#7c5cff;color:#fff;padding:7px 12px">Accept</button></div>
+</section>
+<section aria-labelledby="con" style="display:flex;flex-direction:column;gap:12px">
+<h3 id="con" style="margin:0;font-size:13px;color:#aab0c0;font-weight:600;letter-spacing:.04em;text-transform:uppercase">Contacts</h3>
+<sc-for list="{{ people }}" as="p" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;gap:10px">
+<span style="position:relative;width:36px;height:36px;border-radius:50%;background:{{ p.bg }};display:grid;place-items:center;font-size:12px;font-weight:600">{{ p.initials }}<span style="position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;border:2px solid #12131c;background:{{ p.dot }}"></span></span>
+<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:500">{{ p.name }}</div><div style="font-size:12px;color:#9aa1b5">{{ p.handle }}</div></div>
+<button class="ib" style="width:36px;height:36px;border-radius:11px" aria-label="Open direct room with {{ p.name }}"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>
+</div>
+</sc-for>
+</section>
+</aside>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":920}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { people: [
+      { initials: 'OL', name: 'Oleh', handle: '@oleh', bg: 'linear-gradient(135deg,#2dd4bf,#3b82f6)', dot: '#34d399' },
+      { initials: 'SA', name: 'Sasha', handle: '@sasha_k', bg: 'linear-gradient(135deg,#a78bfa,#ec4899)', dot: '#34d399' },
+      { initials: 'DM', name: 'Dmytro', handle: '@dmytro', bg: 'linear-gradient(135deg,#475569,#1e293b)', dot: '#4b5163' },
+      { initials: 'LI', name: 'Lina', handle: '@lina', bg: 'linear-gradient(135deg,#f472b6,#fb923c)', dot: '#4b5163' }
+    ] };
+  }
+}
+</script>
+</body>
+</html>
