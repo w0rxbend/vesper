@@ -1,0 +1,155 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/space-grotesk";
+
+/*
+  Night Glass tokens. Components use these names (bg-glass, text-muted, rounded-card, ...)
+  instead of raw values, so a palette change happens here only.
+*/
+@theme {
+  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-display: "Space Grotesk Variable", "Space Grotesk", "Inter Variable", system-ui, sans-serif;
+
+  --color-ink: #07080d;
+  --color-panel: #12131c;
+  --color-glass: rgb(12 13 20 / 0.8);
+  --color-dock: rgb(20 21 32 / 0.92);
+  --color-veil: rgb(8 9 14 / 0.66);
+  --color-wash: rgb(255 255 255 / 0.04);
+  --color-wash-strong: rgb(255 255 255 / 0.08);
+  --color-wash-hover: rgb(255 255 255 / 0.12);
+  --color-line: rgb(255 255 255 / 0.08);
+  --color-line-strong: rgb(255 255 255 / 0.14);
+
+  --color-fg: #eef0f6;
+  --color-fg-soft: #c7cad6;
+  --color-muted: #a3a9bc;
+  --color-faint: #8b92a6;
+  --color-pearl: #f4f1ff;
+  --color-on-pearl: #14111f;
+
+  /* #7c5cff is the design accent for rings, borders and tints.
+     Filled controls with white text use the stronger shade to keep 4.5:1. */
+  --color-accent: #7c5cff;
+  --color-accent-strong: #6647ee;
+  --color-accent-soft: #c9b8ff;
+  --color-coral: #ff4d6d;
+  --color-coral-soft: #ff9fb2;
+  --color-on-coral: #1a0509;
+  --color-mint: #34d399;
+  --color-mint-soft: #6ee7b7;
+  --color-on-mint: #04140d;
+  --color-amber: #ffb04a;
+
+  --radius-control: 14px;
+  --radius-chip: 11px;
+  --radius-dock-button: 18px;
+  --radius-card: 22px;
+  --radius-tile: 24px;
+  --radius-shell: 28px;
+
+  --shadow-shell: 0 40px 120px rgb(0 0 0 / 0.55);
+  --shadow-dock: 0 20px 50px rgb(0 0 0 / 0.45);
+  --shadow-accent: 0 12px 30px rgb(124 92 255 / 0.4);
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-speak: speak 1.4s ease-out infinite;
+  --animate-ring-wave: ring-wave 1.6s ease-out infinite;
+  --animate-rise: rise 220ms var(--ease-out-soft) both;
+  --animate-slide-in: slide-in 260ms var(--ease-out-soft) both;
+  --animate-fade: fade 180ms ease-out both;
+
+  @keyframes speak {
+    0% { box-shadow: 0 0 0 0 rgb(52 211 153 / 0.55); }
+    100% { box-shadow: 0 0 0 18px rgb(52 211 153 / 0); }
+  }
+  @keyframes ring-wave {
+    0% { transform: scale(1); opacity: 0.6; }
+    100% { transform: scale(1.7); opacity: 0; }
+  }
+  @keyframes rise {
+    from { transform: translateY(8px); opacity: 0; }
+    to { transform: none; opacity: 1; }
+  }
+  @keyframes slide-in {
+    from { transform: translateX(100%); }
+    to { transform: none; }
+  }
+  @keyframes fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-ink);
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    font-family: var(--font-sans);
+    color: var(--color-fg);
+    -webkit-font-smoothing: antialiased;
+    background:
+      radial-gradient(60rem 40rem at 0% 0%, #3b1d8f 0%, transparent 60%),
+      radial-gradient(50rem 36rem at 100% 100%, #c2264f 0%, transparent 60%),
+      radial-gradient(40rem 30rem at 85% 10%, #1b3a8f 0%, transparent 55%),
+      var(--color-ink);
+    background-attachment: fixed;
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+
+  a {
+    color: var(--color-accent-soft);
+  }
+  a:hover {
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent-soft);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: rgb(124 92 255 / 0.45);
+  }
+
+  dialog::backdrop {
+    background: rgb(4 5 9 / 0.62);
+    backdrop-filter: blur(6px);
+  }
+}
+
+@layer components {
+  .glass-shell {
+    background: var(--color-glass);
+    border: 1px solid var(--color-line);
+    box-shadow: var(--shadow-shell);
+    backdrop-filter: blur(24px);
+  }
+
+  .scroll-quiet {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
