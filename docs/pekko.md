@@ -1,242 +1,223 @@
-# Spec: Pekko for the live room
+# The Vesper server on Pekko
 
-Status: the server shape in ADR 0006. Tasks 1 through 8 in `tasks/todo.md` are this server. Tasks 9 through 13 are stopped. Where this file disagrees with `GLOSSARY.md`, the glossary wins.
-
-## Assumptions
-
-1. The Scala process stays one machine and does not join Pekko Cluster. The LiveKit process is a separate host with a public IP. No TURN block.
-2. The browser is the only client. No mobile app.
-3. Pekko 2.0.0 is the server runtime. It is published for Scala 2.13 and Scala 3, and it requires Java 17 or newer. This repo uses Scala 3.
-4. LiveKit's official server carries the call. It is one Go process, image `livekit/livekit-server`, on Pion. We run it and we do not fork it. Pekko signs join tokens with `io.livekit:livekit-server` and does nothing else to that server. The browser joins, publishes, and subscribes. There is no Rust process.
-5. SQLite stays the durable store, and message text stays markdown rendered without raw HTML. Both are already in `tasks/plan.md`. Replacing SQLite with PostgreSQL waits until one writer on one file is no longer enough, and it is asked for first.
-6. Session stays an HttpOnly, SameSite cookie. Passwords stay Argon2id. There is still no password-reset mailer.
-
-Correct these before implementation. The product rules in `GLOSSARY.md`, `docs/ideas/vesper.md`, and ADR 0002, ADR 0003, and ADR 0004 are not assumptions. They are already decided.
-
-## Objective
-
-Give the standing room a server that can keep a log, push it to open members, and admit a member to a LiveKit call of at most 8, without making the actor system the database or the media server.
-
-An account can register, become a contact, enter a room, write a message, upload a file within ADR 0003, and join voice or video. The success test is unchanged: two members finish a conversation they would otherwise have put on Meet.
+Status: describes the server as built after the rebuild (`tasks/rebuild-spec.md`) and round 2 (`tasks/round2-spec.md`). Updated on 2026-12-05. The decisions behind it are ADR 0005 (Pekko and SQLite), ADR 0006 (LiveKit carries the call) and ADR 0007 (LiveKit webhooks own call presence). Where this file disagrees with `GLOSSARY.md`, the glossary wins. Where it disagrees with the code, the code wins and this file should be fixed.
 
 ## What runs where
 
 | Piece | Owns | Does not own |
 | --- | --- | --- |
-| Pekko HTTP | Cookie session, account and contact commands, history reads, file bytes, WebSocket upgrade, LiveKit join tokens | Video bytes, LiveKit's media signaling |
-| Room actor | Connected members of one room, call mode, push after a committed row | The message log, membership rights |
-| Connection actor | One WebSocket. The only push path to that socket | Any row |
-| SQLite | Accounts, sessions, contacts, bookmarks, rooms, memberships, invites, messages, files metadata, deletion requests, call open or closed | Live sockets |
-| LiveKit server | Media and LiveKit's own signaling for one call. Go, on Pion | Accounts, the log, the ring, who may join |
-| Local file directory | File bytes on this machine | Who may read them |
+| Pekko HTTP | Cookie sessions, the REST API, file and avatar bytes, the WebSocket upgrade, LiveKit join tokens, the LiveKit webhook, the built web app when `VESPER_WEB_DIR` is set | Media bytes, LiveKit's signaling |
+| `RoomHub` actor | Open sockets per account, room viewers, which accounts rosters may list, the latest call snapshot per live room, the disconnect grace for presence | Any durable row |
+| `ConnectionActor` (one per socket) | Parsing client commands for one socket, the only write path to that socket | Any durable row |
+| `CallPresence` actor | Who is in each live call, the ring timeout, the reconcile with LiveKit, when a call ends | The message log, membership rights |
+| SQLite (WAL) | Every durable row (see "Durable rows") | Live sockets |
+| `files/` beside the database | File and avatar bytes under generated ids | Who may read them |
+| LiveKit server | Media and LiveKit's own signaling for each call | Accounts, the log, the ring, who may join |
 
-Build order when the tasks are rewritten: accounts and the database, then contacts and rooms, then the log and files, then the WebSocket and room actor, then the call. The call is last and is still the success test.
+## Process and thread pools
 
-## Processes
+One OS process runs the Pekko `ActorSystem`, Pekko HTTP and the SQLite connections. It binds one port (`VESPER_BIND`, `VESPER_PORT`). It is the only writer of the SQLite file. Pekko Cluster, Artery remoting and Pekko Persistence are off.
 
-One OS process runs the Pekko `ActorSystem`, Pekko HTTP, and the SQLite file. It binds one port on localhost. It is the only writer of that file.
+| Pool | Size | Runs |
+| --- | --- | --- |
+| Pekko default dispatcher | Pekko default | Actors, HTTP routing, socket streams. Never JDBC and never a blocking network call. |
+| `vesper.database-dispatcher` | 12 threads, throughput 1 | Every JDBC call: route handlers, socket commands, presence refreshes, housekeeping. |
+| `vesper.livekit-dispatcher` | 2 threads, throughput 1 | LiveKit RoomService calls, each with a 2 s connect, 3 s read and 5 s total timeout. |
 
-A call does not start a mediasoup worker. Pekko checks membership, then signs a join token. The browser connects to LiveKit with that token and speaks LiveKit's signaling itself. Pekko does not call RoomService. The first client to connect creates the LiveKit room. Pekko never sees the video bytes.
+`Store.scala` holds one writer connection, which serializes all writes, and six read-only connections (`vesper.store.reader-connections`). A read runs inside one transaction, so all its statements see one snapshot. At startup the server runs `PRAGMA optimize=0x10002` so the planner has fresh statistics for every table; at shutdown it runs a plain `PRAGMA optimize`.
 
-The LiveKit process is one container of `livekit/livekit-server` on a host with a public IP, using Docker host networking. UDP 50000–60000 is the video. TCP 7881 is the fallback when a client cannot use UDP. TCP 7880 is behind TLS on 443 so the browser can open `wss://`. That proxy carries the setup connection only. One API key and secret are in the LiveKit config, and Pekko signs with that secret. Redis stays off until a second node. One room stays on one node. Egress, SIP, agent dispatch, and TURN stay off.
-
-Stopping Pekko does not have to stop LiveKit. A dead LiveKit node ends the call and leaves the log in place. The next start creates no media history.
+A housekeeping job runs every minute. It clears idle rate-limit keys and expired sessions, drops message tombstones older than 30 days, and runs a truncating WAL checkpoint. The WAL size limit is 64 MiB.
 
 ## Actors
 
-Use the typed actor API. One guardian starts nothing until a socket needs it.
+All actors use the typed API. None of them runs JDBC or a network call inside its message handler. Such work runs as a future on the right pool, and the answer comes back as a message (`pipeToSelf`).
 
-A room actor exists only while at least one connection is joined or a call is open. Its name is the room id. It keeps the set of connected accounts and the call mode (`idle`, `ringing`, `voice`, `video`). It does not keep messages, and it does not keep a mediasoup router id.
+### RoomHub
 
-A connection actor exists for one upgraded WebSocket. It knows the account id and the room ids that socket has joined. Push to a browser goes through this actor and no other path. When the socket closes, the actor stops and the room actor drops that account.
+There is one hub, named `room-hub`. Its front door, `RoomHub.scala`, turns every call into a fire-and-forget message, so routes and database futures can call it from any thread. It keeps only in-memory state:
 
-A restart of a room actor builds an empty live set, reattaches sockets that still exist, and reads call state from the room row. In-memory state is gone on restart. That is acceptable because the row is the record. Pekko Persistence is not added to paper over a restart.
+1. `sockets`: every open socket per account. An account may hold at most eight sockets; the ninth is closed.
+2. `viewers`: the sockets that joined each room view.
+3. `calls`: the latest call snapshot per live room, replayed to a new viewer.
+4. `leaving`: accounts whose last socket closed less than the disconnect grace (2 s) ago.
+5. `shown`: accounts that others may see as present. A roster lists only these accounts, so an account that is invisible, or that turned off `privacy.showStatus`, never appears in "here now". An account is left out until its first presence report arrives.
 
-Presence is that live set. An account is in the room, for the ring and the roster, only while a connection actor for that account is joined. Cluster membership is a different thing and is not used as presence.
+The hub renders each frame once and sends the same string to every recipient.
 
-There is no actor per message, per file, or per account at rest.
+### ConnectionActor
+
+One actor runs per upgraded WebSocket. It is spawned when the socket stream starts. It knows the account id, the session token the socket opened with, the rooms the socket views, and the joins whose membership check is still running. A leave that arrives before the join answer cancels the join.
+
+Frames go out through a bounded queue of 64 frames. A client that leaves the queue full is too slow; its socket is closed once and the actor stops. The actor re-checks the session every 60 seconds and closes the socket when the session is gone.
+
+### CallPresence
+
+There is one, named `call-presence`. It loads live calls from the database at startup, then tracks the participants of each call by LiveKit participant sid. Remembering sids lets it ignore a late `participant_left` from an earlier connection and a late `participant_joined` for a connection that already left. `CallRoster` publishes an immutable snapshot of each call for HTTP routes, so `GET /api/rooms/{id}` never waits on the actor. See "Call lifecycle".
+
+### Shared state outside actors
+
+1. `Presence` (`presence/Presence.scala`) keeps the set of connected accounts and what contacts were last told, in concurrent maps. The hub reports connects and disconnects to it, and profile and settings writes ask it to recompute.
+2. Rate-limit buckets (`http/RateLimits.scala`, `account/SignInLimiter.scala`) live in memory and reset on restart. The registration limit is stored in SQLite (`registration_attempts`).
 
 ## Durable rows
 
-SQLite is the record. A command that changes the record commits, then tells the room actor. A failed commit tells nobody. Message text is markdown. The renderer does not pass raw HTML through.
+SQLite is the record. A command that changes the record commits, then tells the hub. A failed commit tells nobody. Message text is markdown, and the client renders it without raw HTML.
 
-Tables, named as the glossary names them:
+| Table | Holds |
+| --- | --- |
+| `accounts` | Email, Argon2id hash, handle, display name, avatar file id and type, status (`online`, `idle`, `dnd`, `invisible`), status text, accent |
+| `account_settings` | One versioned settings document (JSON, at most 8 KiB) per account |
+| `sessions` | Hashed cookie token, account, expiry |
+| `registration_attempts` | Registrations per client address, for the hourly limit |
+| `contact_requests`, `contact_request_sends`, `contacts` | Contact requests, their send budget, and accepted pairs |
+| `bookmarks` | Private pins on rooms (pinned rooms) and accounts (favorites) |
+| `rooms` | Name, creator, direct-pair flag, call mode (`idle`, `voice`, `video`) and call id |
+| `memberships`, `invites` | Members, and invites that are pending, accepted, revoked or declined |
+| `messages` | Room, author, body, client message id, kind (`text`, `call_started`, `call_ended`), created time |
+| `message_sequence` | One row: the last rowid handed to a message, so a deleted rowid is never reused |
+| `message_deletions` | Tombstones (message id, room, rowid, created and deleted time) for delta sync, kept 30 days |
+| `message_files`, `deletion_requests` | File rows per message, and open deletion requests |
+| `room_reads` | One read marker per account and room (message id and rowid) |
 
-- `accounts` — email, Argon2id password hash, unique handle, display name
-- `sessions` — cookie id, account, expiry
-- `contact_requests` and `contacts`
-- `bookmarks` — private to one account
-- `rooms` — creator, member cap 8, direct-pair flag, call mode
-- `memberships` and `invites`
-- `messages` — room, author, body, client message id, kind (`text`, `call_started`, `call_ended`)
-- `message_files`
-- `deletion_requests`
+Messages, delta cursors, tombstones and read markers are ordered by rowid. Each insert takes its rowid from `message_sequence` in the same transaction. A member who accepts an invite gets a read marker at the room's newest message, so old history does not count as unread.
 
-Search reads handle and display name and never returns email. A direct room is the one room for a contact pair. The first open inserts that room and both memberships in one transaction. Starting a call is a later command and does not create a second room. Declining the ring does not delete the room.
-
-The client message id is unique per author. A retry of the same id and the same body returns the row already stored. The same id with a different body is refused. The unique constraint is the claim. A read-then-insert is not.
-
-Call start and call end are messages, so the log keeps them after the actor is gone. The room row stores the open mode so a restart can write the end line once. Recording is still out.
+The client message id is unique per author. A retry with the same id and body returns the stored row. The same id with a different body is refused. The unique constraint is the claim, not a read before the insert.
 
 ## HTTP
 
-Pekko HTTP serves the browser on one origin. The session cookie is checked before a handler runs. A missing or dead cookie is the same refusal as a signed-out account.
+Every route except register, sign-in, health and the webhook needs the session cookie. Unsafe methods must come from an allowed `Origin` (`VESPER_ORIGINS`). JSON bodies must be `application/json` and at most 64 KiB. Errors have the shape `{"error","message"}`. A non-member and a missing room get the same answer. The routes are:
 
-Commands, all after that check except register and sign-in:
+1. Accounts and sessions: `POST /api/accounts`, `POST /api/session`, `DELETE /api/session`, `GET /api/accounts?q=` (search).
+2. Profile and settings: `GET` and `PATCH /api/account`, `PUT` and `DELETE /api/account/avatar`, `GET /api/avatars/{accountId}`, `GET` and `PUT /api/account/settings`.
+3. Contacts and bookmarks: `/api/contact-requests` (list, send, accept, decline), `/api/contacts` (list, remove), `/api/bookmarks` (list, add, remove).
+4. Rooms: `GET` and `POST /api/rooms`, `POST /api/rooms/direct`, `GET` and `PATCH /api/rooms/{id}`, `POST /api/rooms/{id}/invites`, `POST /api/rooms/{id}/read`.
+5. Invites: `GET /api/invites`, `POST /api/invites/{id}/accept`, `/revoke` and `/decline`.
+6. Messages: `POST /api/rooms/{id}/messages`, `GET /api/rooms/{id}/messages?before=` (history, newest first) or `?after=` (delta, oldest first, with `hasMore` and `deletedIds`), `DELETE /api/messages/{id}`, deletion requests.
+7. Files: `POST /api/rooms/{id}/messages/{messageId}/files`, `GET /api/files/{id}`. Bytes follow ADR 0003.
+8. Calls: `POST /api/rooms/{id}/call`, `POST /api/rooms/{id}/call/token`, `POST /api/livekit/webhook`.
 
-- Register, sign in, sign out
-- Search accounts
-- Contact request, accept, decline, remove
-- Bookmark add and remove
-- Create a group room, invite a contact, accept an invite, revoke an invite
-- Read one room's log, newest page first
-- Upload and fetch a file
-- Delete a message, or file and resolve a deletion request
-
-A list of messages is paged. The page is a cursor from the last message id the client has, not an offset.
-
-Errors use one shape: a code and a short message. Unknown email and wrong password return the same code. A non-member and a missing room return the same code, so a guess learns nothing. Validation of browser input happens in the HTTP layer. Code inside the process trusts a value that layer already accepted.
-
-File bytes follow ADR 0003. The limit is 25 MB. jpeg, png, gif, and webp may be marked for preview. HTML and executables are refused. The handler writes the bytes under a temporary name, inserts the file row, then publishes the name. A failed insert deletes the temporary file. Fetch checks membership on every request. The directory is not a public host. Deleting a message deletes its file rows in that transaction, then deletes the bytes. A leftover file with no row is waste and may be removed. A row that still exists must still have its bytes.
-
-The S3-compatible bucket is the same put, get, and delete once the process leaves this machine. It is not this version.
+The exact fields are in `tasks/rebuild-spec.md` and `tasks/round2-spec.md`.
 
 ## WebSocket
 
-The upgrade requires the session cookie. The first room command requires membership. A non-member is rejected before any token is requested. The ninth member is rejected the same way.
+`GET /ws` needs an allowed `Origin` and a live session cookie. The socket carries live notices only. It is not a second log: delivery is at most once, and a client that misses a frame reads the log again (the web client uses `?after=` deltas).
 
-The socket carries live commands only:
+Limits, enforced in the stream before a frame reaches the actor:
 
-- Join and leave a room the account already belongs to
-- A text message whose row was just committed, or the commit request itself
-- Start a call, accept the ring, decline the ring
+1. A frame over 16 KiB closes the socket (close code 1009).
+2. More than 30 commands in 10 seconds closes the socket (1008).
+3. A ninth socket for one account is closed (1008).
+4. A dead session closes the socket at the next 60-second check (4401).
+5. Binary frames are answered with an `invalid` error.
 
-The server push is the committed message, the roster, and the ring. The ring goes only to connection actors joined to that room. It does not enable a camera or a microphone. Accepting the ring is what makes Pekko mint a token. The token comes back on this socket or on the HTTP response for that accept. Media signaling stays on LiveKit after that.
+Pekko HTTP always closes with code 1000, so before closing the server sends a final `error` frame with a `closeCode` field that holds the intended code. The server also sends WebSocket pings after 20 seconds of silence and drops a peer that sends nothing for 70 seconds. Compression is off.
 
-Delivery to a live socket is at most once. A client that misses a push reads the log page. The socket is not a second log.
+### Client to server
 
-## Call
+| Command | Fields | Effect |
+| --- | --- | --- |
+| `join` | `roomId` | Checks membership, then makes the socket a viewer of the room. A non-member is sent an error and the socket closes. |
+| `leave` | `roomId` | Stops viewing the room. |
+| `startCall` | `roomId`, `mode` (`voice` or `video`) | Starts a call, or joins the running one. Answers with `token`. |
+| `acceptRing` | `roomId` | Answers with `token` for the running call. |
+| `declineRing` | `roomId` | Changes nothing on the server. |
+| `ping` | none | Answers with `pong`. |
 
-Voice and video are the two modes of the one call. Any member may start it. Screen share is another track on that LiveKit room, not a second call.
+### Server to client
 
-1. The room row moves to `ringing`, and a `call_started` message is committed with the mode.
-2. The room actor rings the connected members. No token is minted for a member who has not accepted.
-3. On accept, Pekko checks membership again and signs a short-lived token with room join, publish, and subscribe grants for that account id and that room id. The LiveKit API secret stays in the Pekko process. Pekko does not create the room through RoomService.
-4. The browser connects to LiveKit with the token and a LiveKit client SDK. That SDK joins, publishes, and subscribes. Mute, camera, and screen share stay on that connection. Our socket does not repeat them, and Pekko does not see the video bytes.
-5. The last joined member leaving commits `call_ended` and sets the room row back to idle. No recording is kept. A removed member gets no second token. Self-hosted LiveKit does not revoke a token that was already issued, so the TTL stays short.
+| Frame | Fields | Sent to |
+| --- | --- | --- |
+| `message` | `id`, `roomId`, `authorId`, `body`, `clientMessageId`, `kind`, `createdAt` | Every socket of every room member |
+| `file` | `roomId`, `messageId`, `id`, `originalName`, `mediaType`, `byteSize` | Every socket of every room member |
+| `messageDeleted` | `roomId`, `messageId` | Viewers of the room |
+| `roster` | `roomId`, `accounts`, `callMode` | Viewers of the room, on every view change. Lists only shown accounts. |
+| `ring` | `roomId`, `callId`, `mode`, `authorId` | Every socket of every member except the starter |
+| `call` | `roomId`, `callId`, `mode`, `participants` | Every socket of every member, and viewers. Also replayed to a new viewer. |
+| `callEnded` | `roomId`, `callId` | Every socket of every member, and viewers |
+| `token` | `roomId`, `url`, `token`, `mode` | The socket that sent `startCall` or `acceptRing` |
+| `read` | `roomId`, `messageId` | Every socket of the reader, only when the marker moved |
+| `invite` | `inviteId`, `roomId`, `roomName`, `inviterId` | Every socket of the invitee |
+| `inviteDeclined` | `inviteId`, `roomId` | Every socket of the inviter |
+| `settings` | `version` | Every socket of the account, including the tab that saved |
+| `presence` | `accountId`, `status` (`online`, `idle`, `dnd`, `offline`) | Every socket of the account's contacts, only when the shown value changed |
+| `pong` | none | The socket that sent `ping` |
+| `error` | `error`, `message`, and `closeCode` on a closing frame | The socket concerned |
 
-The video path is the public host above, not the Scala process. TURN stays off. TCP 7881 is the fallback for a client that cannot use UDP.
+`message` and `file` go to every member, not only to viewers, so unread counts, the room-list preview and notifications follow rooms that are not on screen. Accounts outside the room get nothing.
+
+## Account presence
+
+An account is connected while it holds at least one socket. When its last socket closes, the hub waits 2 seconds before reporting it offline, so a page reload does not flicker. `Presence` then computes what others see: `offline` when the account is not connected, its status is `invisible`, or `privacy.showStatus` is false; otherwise `online`, `idle` or `dnd` as set. A `presence` frame goes to contacts only when that shown value changes. A change of status text sends no frame. The same rule decides whether rosters may list the account.
+
+## Call lifecycle
+
+The server decides whether a call exists. LiveKit decides who is in it (ADR 0007).
+
+1. **Start.** `startCall` or `POST /api/rooms/{id}/call` checks membership, claims the room with one `idle` to `voice` or `video` update, and commits one `call_started` message. That message id is the call id. The hub rings the other members, and the starter gets a token at once. A start while a call is up returns a token for the running call and writes no second row.
+2. **Join.** `acceptRing` or `POST /api/rooms/{id}/call/token` checks membership and returns a token. A decline mints nothing. The browser then connects to LiveKit directly.
+3. **Presence.** `POST /api/livekit/webhook` verifies LiveKit's signature with the API key and secret and answers `401` otherwise. `participant_joined`, `participant_left` and `room_finished` move participants in and out. Identities that are not account ids, unknown rooms and non-members are ignored and logged. Each change goes out as a `call` frame.
+4. **End.** A call ends when the last participant leaves, or when LiveKit finishes a room that someone had joined. The end is `UPDATE rooms SET call_mode='idle', call_id=NULL WHERE id=? AND call_id=?`, followed by one `call_ended` message, so duplicate or late webhooks cannot write a second end. The hub sends `callEnded` and ignores an end that names an older call than the one it knows.
+5. **Ring timeout.** A call that nobody joins in LiveKit within 60 seconds is ended. First the server asks LiveKit whether someone is in the room after all, in case a join webhook was lost.
+6. **Reconcile.** At startup and every 30 seconds, the server asks RoomService about every call it believes is live and ends those that LiveKit no longer has. An unreachable LiveKit ends nothing.
+
+Leaving a room view, or losing the socket, never ends a call.
 
 ## Failure
 
-A down room actor is restarted by its supervisor. The log is intact. The call ends through the room row, as above.
-
-A down LiveKit node ends the call and does not end Pekko. Pekko then refuses new tokens and does not drop the log.
-
-SQLite being unavailable refuses commands that write or read. The process does not pretend a message was stored. A second Pekko process must not open the same file.
-
-Split-brain, cluster sharding, Artery remoting, and serializer rollouts are out. They become the work the moment a second Pekko node sits on this path. Do not enable them to "be ready".
+1. A database error fails the request or socket command with `internal`. The process never reports a message as stored when it was not.
+2. A slow or unreachable LiveKit delays nothing else, because RoomService calls have their own pool and timeouts. Reconcile then ends no call.
+3. Without `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`, call requests answer `503 unavailable` and webhooks are refused. Accounts, rooms and the log keep working.
+4. On restart, sockets reconnect, presence starts empty, and `CallPresence` rebuilds live calls from the database and LiveKit.
+5. A second server process must not open the same SQLite file.
 
 ## Project structure
 
 ```
-build.mill                 Mill build. Scala 3. Java 17 or newer.
-server/src                 Pekko process. Package com.worxbend.vesper
-server/test                MUnit tests
-web/                       Browser. A LiveKit client SDK joins the call.
-docs/pekko.md              This spec
-docs/adr/0006-livekit-for-the-call.md
+build.mill            Mill build. Scala 3, Java 17 or newer, -Werror.
+server/src            The server. Package com.worxbend.vesper.
+server/test           MUnit tests, including a fake LiveKit (call/FakeLiveKit.scala).
+server/resources      application.conf: thread pools, HTTP and socket limits.
+web/                  The browser client (React, LiveKit client SDK).
 ```
 
-Tasks 1 through 13 are on disk. A two-browser run showed live remote audio tracks, mute, and a screen-share tile. Hearing by ear and the camera have not been scored.
-
-Modules inside `server`, in dependency order: `account`, `contact`, `room`, `message`, `file`, `socket`, `call`. `call` depends on `io.livekit:livekit-server` and does not link the Go server. `message` does not depend on `call`. No module reaches into another module's tables except through that module's functions.
-
-## Code style
-
-Scala follows worxbend style. Types and opaque ids use UpperCamelCase. Methods use lowerCamelCase. Public members have explicit result types. Domain ids are opaque. Closed sets are sealed enums. A case class is data and has no `var`. No default arguments, no `null`, no `return`, no `Option#get`. A failure the caller must handle is `Either`. An exception is a defect or a failed start.
-
-Pekko typed actors are the live-room concurrency. Ox is the worxbend default for other new concurrency and is not a second runtime beside these actors. Pekko Cluster is not the way to get distribution in this version.
-
-The room's commands are a sealed enum. One sketch of that shape:
-
-```scala
-enum CallMode:
-  case Idle, Ringing, Voice, Video
-
-enum RoomCommand:
-  case Join(accountId: AccountId, connection: ActorRef[ConnectionPush])
-  case Leave(accountId: AccountId)
-  case Committed(message: MessageRow)
-  case StartCall(accountId: AccountId, mode: CallMode)
-```
-
-`ActorRef` stays inside `socket` and `room`. HTTP handlers do not take one.
+Server modules: `account`, `contact`, `room`, `message`, `file`, `profile`, `presence`, `socket`, `call`, `http`, `web`. A module reaches another module's tables only through that module's functions.
 
 ## Commands
 
-The Mill module is `server`. Commands:
-
 ```
-mill server.compile
-mill server.test
-mill server.run
+./mill server.compile
+./mill --ticker false server.test
+./mill server.run
+./mill show server.assembly
 ```
 
-`server.run` serves a health check and opens the SQLite file. It does not start LiveKit. Stopping it releases the file. The LiveKit binary is a separate run command, added with the call task.
-
-## Testing
-
-MUnit. One scenario per test. The actor testkit drives a room actor without a browser.
-
-- A duplicate client message id and the same body returns one row. A different body is refused.
-- A commit failure pushes nothing.
-- A non-member socket is closed before a token is requested.
-- Two joined connection actors both receive a committed message.
-- A direct-room delete by either member removes the file row. A group-room delete by a non-creator does not.
-- Restarting the room actor with an open call row writes one `call_ended` and does not duplicate it.
-
-A browser check of voice on localhost waits for the call task. It is the success test, not a unit test.
+`server.run` reads its settings from environment variables (see `.env.example`). It does not start LiveKit; `docker compose up -d livekit` does.
 
 ## Boundaries
 
 Always:
 
-- Use the glossary names. Account, handle, room, member, contact, invite, call, message, deletion request.
-- Commit the row before the push.
-- Check the session, then membership, then the cap of 8, before a token is minted.
-- Keep file fetch behind a membership check.
+1. Use the glossary names: account, handle, room, member, contact, invite, call, message, deletion request.
+2. Commit the row before the push.
+3. Check the session, then membership, before a token is minted or a room is read.
+4. Keep file and avatar fetches behind their visibility checks.
+5. Run JDBC on the database dispatcher and RoomService calls on the LiveKit dispatcher.
 
 Ask first:
 
-- Enabling Pekko Cluster, Persistence, or Artery.
-- Replacing SQLite with PostgreSQL, or putting file bytes in object storage.
-- A second LiveKit node, Redis, TURN, egress, or SIP.
-- Changing ADR 0002, ADR 0003, or ADR 0004.
+1. Enabling Pekko Cluster, Persistence or Artery.
+2. Replacing SQLite with PostgreSQL, or moving file bytes to object storage.
+3. A second LiveKit node, Redis, TURN, egress or SIP.
+4. Changing ADR 0002, ADR 0003 or ADR 0004.
 
 Never:
 
-- Put the LiveKit API secret in the browser or a mobile client. The secret stays in the Pekko process.
-- Speak LiveKit's media socket from Pekko, call RoomService, or hand-roll the token grant instead of `io.livekit:livekit-server`.
-- Add a Rust process, or a Go process of ours, beside the upstream LiveKit server.
-- Store the message log in an actor mailbox or a Pekko journal.
-- Send file bytes over actor remoting.
-- Let the room link admit a non-member.
-- Turn on a camera or microphone from the ring.
-- Start a mediasoup worker, or carry produce, consume, or DTLS on our socket.
-
-## Success criteria
-
-- One Pekko process on Scala 3 and Pekko 2.0 passes a health check against the SQLite file, and stopping it releases that file.
-- Two accounts can become contacts, share a room, and see a committed message on both open sockets.
-- A third account that was not invited cannot read that log and receives no LiveKit token.
-- A file over 25 MB, and an HTML file, are refused. A deleted message no longer has fetchable bytes.
-- A voice call between two members on localhost is carried by one LiveKit node, Pekko minted the token, and the log shows the start and the end.
-- The process runs with Cluster disabled.
-
-## Open questions
-
-None that block acceptance. Markdown without raw HTML is the closed plan's text rule.
+1. Put the LiveKit API secret in the browser.
+2. Speak LiveKit's media protocol from the server, or hand-roll the token instead of using `io.livekit:livekit-server`.
+3. Store the message log in an actor mailbox or a Pekko journal.
+4. Let a link or a room id admit a non-member.
+5. Turn on a camera or microphone from the ring.
+6. End a call because a socket closed or because LiveKit could not be reached.
 
 ## Sources
 
