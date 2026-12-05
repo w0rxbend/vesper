@@ -55,7 +55,7 @@ final class MessageRoutes(
       get:
         api.withSession: account =>
           parameterMap: params =>
-            api.completeOnDatabase(listed(account.id, roomId, params.get("before")))
+            api.completeOnDatabase(listed(account.id, roomId, params))
 
   private def posted(accountId: AccountId, roomId: UUID, rawJson: String): HttpResponse =
     if !postBudget.tryTake(accountId.text, 1L, System.currentTimeMillis()) then RateLimits.limited
@@ -64,10 +64,18 @@ final class MessageRoutes(
         case Left(refusal) => refusalResponse(refusal)
         case Right(fields) => toResponse(postText(accountId, roomId, fields).map(messageBody))
 
-  private def listed(accountId: AccountId, roomId: UUID, before: Option[String]): HttpResponse =
-    readBefore(before) match
-      case Left(refusal) => refusalResponse(refusal)
-      case Right(cursor) => pageResponse(accountId, roomId, cursor)
+  // `before` pages back through history, newest first; `after` is the cache delta, oldest first.
+  private def listed(accountId: AccountId, roomId: UUID, params: Map[String, String]): HttpResponse =
+    (params.get("before"), params.get("after")) match
+      case (Some(_), Some(_)) => refusalResponse(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
+      case (before, None) =>
+        readCursor(before) match
+          case Left(refusal) => refusalResponse(refusal)
+          case Right(cursor) => pageResponse(accountId, roomId, cursor)
+      case (None, Some(after)) =>
+        MessageFields.messageId(after) match
+          case Left(refusal) => refusalResponse(refusal)
+          case Right(cursor) => deltaResponse(accountId, roomId, cursor)
 
   private def postText(accountId: AccountId, roomId: UUID, fields: PostFields): Either[MessageRefusal, Message] =
     messages.post(new TextPost(newId(), RoomId(roomId.toString), accountId, fields.body, fields.clientMessageId))
@@ -80,7 +88,17 @@ final class MessageRoutes(
     val room = RoomId(roomId.toString)
     messages.page(accountId, room, before)((sql, page) => pageBody(sql, accountId, room, page)) match
       case Left(refusal) => refusalResponse(refusal)
-      case Right(body) => ok(body)
+      case Right(body) => ok(body.render())
+
+  private def deltaResponse(accountId: AccountId, roomId: UUID, after: MessageId): HttpResponse =
+    val room = RoomId(roomId.toString)
+    messages.since(accountId, room, after)((sql, page) => pageBody(sql, accountId, room, page)) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(delta) =>
+        val body = delta.page
+        body("hasMore") = delta.hasMore
+        body("deletedIds") = ujson.Arr.from(delta.deletedIds.map(id => ujson.Str(id.text)))
+        ok(body.render())
 
   private def readPost(rawJson: String): Either[MessageRefusal, PostFields] =
     JsonBody.fields(rawJson).left.map(fromAccount).flatMap(postFields)
@@ -96,8 +114,8 @@ final class MessageRoutes(
   private def field(obj: ujson.Obj, name: String): Either[MessageRefusal, String] =
     JsonBody.text(obj, name).left.map(fromAccount)
 
-  private def readBefore(before: Option[String]): Either[MessageRefusal, Option[MessageId]] =
-    before match
+  private def readCursor(raw: Option[String]): Either[MessageRefusal, Option[MessageId]] =
+    raw match
       case None => Right(None)
       case Some(raw) => MessageFields.messageId(raw).map(Some.apply)
 
@@ -132,11 +150,11 @@ final class MessageRoutes(
   private def messageBody(message: Message): String =
     messageNode(message, Vector.empty, None).render()
 
-  private def pageBody(sql: Sql, accountId: AccountId, roomId: RoomId, page: Vector[Message]): String =
+  private def pageBody(sql: Sql, accountId: AccountId, roomId: RoomId, page: Vector[Message]): ujson.Obj =
     val attached = files.attachedTo(sql, page.map(_.id))
     val marks = deletions.visible(sql, accountId, roomId, page.map(_.id))
     val rendered = page.map(message => messageNode(message, filesFor(attached, message.id), markFor(marks, message.id)))
-    ujson.Obj("messages" -> ujson.Arr(rendered*)).render()
+    ujson.Obj("messages" -> ujson.Arr(rendered*))
 
   private def markFor(marks: Vector[DeletionRequest], messageId: MessageId): Option[DeletionRequest] =
     marks.find(_.messageId == messageId)

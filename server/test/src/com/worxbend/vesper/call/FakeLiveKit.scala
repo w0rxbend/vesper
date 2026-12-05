@@ -27,6 +27,8 @@ import scala.jdk.CollectionConverters.*
 final class FakeLiveKit extends AutoCloseable:
   private val rooms = new ConcurrentHashMap[String, Vector[(String, String)]]
   val listRoomsCalls: AtomicInteger = new AtomicInteger
+  /** Real LiveKit updates num_participants in listRooms a few seconds after a join; true reports 0. */
+  @volatile var lagParticipantCount: Boolean = false
   private val server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
 
   server.createContext("/twirp/livekit.RoomService/ListRooms", exchange => listRooms(exchange))
@@ -51,7 +53,7 @@ final class FakeLiveKit extends AutoCloseable:
     val asked = ListRoomsRequest.parseFrom(exchange.getRequestBody.readAllBytes()).getNamesList.asScala.toSet
     val answer = ListRoomsResponse.newBuilder()
     rooms.asScala.filter((name, _) => asked.contains(name)).foreach { (name, people) =>
-      answer.addRooms(Room.newBuilder().setName(name).setSid("RM_" + name.take(8)).setNumParticipants(people.size))
+      answer.addRooms(Room.newBuilder().setName(name).setSid("RM_" + name.take(8)).setNumParticipants(if lagParticipantCount then 0 else people.size))
     }
     reply(exchange, answer.build().toByteArray)
 

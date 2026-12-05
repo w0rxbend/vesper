@@ -69,10 +69,9 @@ private final class RoomServiceRooms(apiUrl: String, keys: LiveKitCredentials) e
     if !response.isSuccessful then Left("LiveKit listRooms returned HTTP " + response.code())
     else
       val rooms = Option(response.body()).map(_.asScala.toVector).getOrElse(Vector.empty)
-      val answered = rooms.map { room =>
-        if room.getNumParticipants == 0 then Right(RoomId(room.getName) -> Vector.empty[Occupant])
-        else participants(room.getName).map(found => RoomId(room.getName) -> found)
-      }
+      // listRooms' num_participants lags real joins by seconds, so a zero there is not
+      // proof the room is empty; listParticipants reads the room's live participant set.
+      val answered = rooms.map(room => participants(room.getName).map(found => RoomId(room.getName) -> found))
       answered.collectFirst { case Left(reason) => reason } match
         case Some(reason) => Left(reason)
         case None => Right(answered.collect { case Right(entry) => entry }.toMap)

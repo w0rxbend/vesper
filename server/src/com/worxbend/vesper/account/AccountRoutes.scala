@@ -11,10 +11,8 @@ import org.apache.pekko.http.scaladsl.server.Directive1
 import org.apache.pekko.http.scaladsl.server.Directives.complete
 import org.apache.pekko.http.scaladsl.server.Directives.concat
 import org.apache.pekko.http.scaladsl.server.Directives.delete
-import org.apache.pekko.http.scaladsl.server.Directives.get
 import org.apache.pekko.http.scaladsl.server.Directives.onSuccess
 import org.apache.pekko.http.scaladsl.server.Directives.optionalCookie
-import org.apache.pekko.http.scaladsl.server.Directives.patch
 import org.apache.pekko.http.scaladsl.server.Directives.path
 import org.apache.pekko.http.scaladsl.server.Directives.pathPrefix
 import org.apache.pekko.http.scaladsl.server.Directives.post
@@ -34,7 +32,7 @@ final class AccountRoutes(
 ):
   def route: Route =
     pathPrefix("api"):
-      concat(postAccounts, sessionRoute, accountRoute)
+      concat(postAccounts, sessionRoute)
 
   private def postAccounts: Route =
     path("accounts"):
@@ -59,21 +57,6 @@ final class AccountRoutes(
         found match
           case Some(pair) => completeSignOut(pair.value)
           case None => complete(unauthenticated)
-
-  private def accountRoute: Route =
-    path("account"):
-      concat(readAccount, patchAccount)
-
-  private def readAccount: Route =
-    get:
-      api.withSession: account =>
-        complete(ok(accountBody(account)))
-
-  private def patchAccount: Route =
-    patch:
-      api.withSession: account =>
-        api.jsonBody: rawJson =>
-          api.completeOnDatabase(renamed(account.id, rawJson))
 
   private def registered(remote: String, rawJson: String): HttpResponse =
     accounts.beginRegistration(remote, nowMillis()) match
@@ -143,20 +126,10 @@ final class AccountRoutes(
         setCookie(api.cookie.expired):
           complete(HttpResponse(StatusCodes.NoContent))
 
-  private def renamed(accountId: AccountId, rawJson: String): HttpResponse =
-    readDisplayName(rawJson) match
-      case Left(refusal) => refusalResponse(refusal)
-      case Right(displayName) => toResponse(accounts.updateDisplayName(accountId, displayName))
-
-  private def readDisplayName(rawJson: String): Either[AccountRefusal, String] =
-    JsonBody.fields(rawJson).flatMap { obj =>
-      JsonBody.text(obj, "displayName").flatMap(AccountFields.displayName)
-    }
-
   private def toResponse(stored: Either[AccountRefusal, Account]): HttpResponse =
     stored match
       case Left(refusal) => refusalResponse(refusal)
-      case Right(account) => ok(accountBody(account))
+      case Right(account) => ok(registeredBody(account))
 
   private def refusalResponse(refusal: AccountRefusal): HttpResponse =
     refusal match
@@ -177,7 +150,7 @@ final class AccountRoutes(
   private def ok(body: String): HttpResponse =
     HttpResponse(StatusCodes.OK, entity = HttpEntity(ContentTypes.`application/json`, body))
 
-  private def accountBody(account: Account): String =
+  private def registeredBody(account: Account): String =
     write(AccountJson(account.id.text, account.email, account.handle, account.displayName))
 
   private def signedInBody(account: Account): String =

@@ -5,9 +5,9 @@ import java.sql.ResultSet
 import scala.annotation.tailrec
 import com.worxbend.vesper.Sql
 import com.worxbend.vesper.Store
-import com.worxbend.vesper.account.AccountCard
 import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.account.AccountSearch
+import com.worxbend.vesper.profile.SettingsDocument
 
 final class Contacts(store: Store, accounts: AccountSearch):
   def request(
@@ -30,8 +30,9 @@ final class Contacts(store: Store, accounts: AccountSearch):
     if accountId == otherId then Left(ContactRefusal.Invalid(ContactRefusal.InvalidRequest))
     else deleteContact(accountId, otherId)
 
-  def cards(accountId: AccountId): Vector[AccountCard] =
-    store.read(sql => sql.query(SelectCards, statement => bindThree(statement, accountId), collectCards))
+  /** The account's contacts with what decides their presence. */
+  def cards(accountId: AccountId): Vector[ContactCard] =
+    store.read(sql => sql.query(SelectCards, statement => statement.setString(1, accountId.text), collectCards))
 
   def requests(accountId: AccountId): Vector[ListedRequest] =
     store.read(sql => sql.query(SelectRequests, statement => bindTwo(statement, accountId), collectRequests))
@@ -65,10 +66,11 @@ final class Contacts(store: Store, accounts: AccountSearch):
   private val DeleteContact: String =
     "DELETE FROM contacts WHERE account_low = ? AND account_high = ?"
   private val SelectCards: String =
-    "SELECT other.id, other.handle, other.display_name FROM contacts " +
-      "JOIN accounts AS other ON other.id = CASE WHEN contacts.account_low = ? " +
+    "SELECT other.id, other.handle, other.display_name, other.avatar_file_id, other.status, other.status_text, " +
+      SettingsDocument.showStatusSql("other.id") + " FROM contacts " +
+      "JOIN accounts AS other ON other.id = CASE WHEN contacts.account_low = ?1 " +
       "THEN contacts.account_high ELSE contacts.account_low END " +
-      "WHERE contacts.account_low = ? OR contacts.account_high = ? " +
+      "WHERE contacts.account_low = ?1 OR contacts.account_high = ?1 " +
       "ORDER BY other.handle, other.id"
   private val SelectRequests: String =
     "SELECT r.id, r.from_id, r.to_id, r.status, sender.handle, sender.display_name " +
@@ -212,24 +214,14 @@ final class Contacts(store: Store, accounts: AccountSearch):
   private def hasRow(rows: ResultSet): Boolean =
     rows.next()
 
-  private def bindThree(statement: PreparedStatement, accountId: AccountId): Unit =
-    statement.setString(1, accountId.text)
-    statement.setString(2, accountId.text)
-    statement.setString(3, accountId.text)
-
   private def bindTwo(statement: PreparedStatement, accountId: AccountId): Unit =
     statement.setString(1, accountId.text)
     statement.setString(2, accountId.text)
 
-  private def collectCards(rows: ResultSet): Vector[AccountCard] =
-    reverseCards(rows, Nil).reverse.toVector
-
-  @tailrec
-  private def reverseCards(rows: ResultSet, found: List[AccountCard]): List[AccountCard] =
-    if !rows.next() then found else reverseCards(rows, cardFrom(rows) :: found)
-
-  private def cardFrom(rows: ResultSet): AccountCard =
-    AccountCard(AccountId(rows.getString(1)), rows.getString(2), rows.getString(3))
+  private def collectCards(rows: ResultSet): Vector[ContactCard] =
+    val found = Vector.newBuilder[ContactCard]
+    while rows.next() do found += ContactCard.from(rows, 1)
+    found.result()
 
   private def collectRequests(rows: ResultSet): Vector[ListedRequest] =
     reverseRequests(rows, Nil).reverse.toVector

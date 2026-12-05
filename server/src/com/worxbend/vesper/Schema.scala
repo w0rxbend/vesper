@@ -10,6 +10,20 @@ object Schema:
       sql.update(s"ALTER TABLE $table ADD COLUMN $column $definition", _ => ())
       ()
 
+  def hasTable(sql: Sql, table: String): Boolean =
+    sql.query(SelectTableSql, statement => statement.setString(1, table), rows => rows.next())
+
+  /** The CREATE statement SQLite stored for `table`, or "" when the table does not exist. */
+  def tableDefinition(sql: Sql, table: String): String =
+    sql.query(
+      SelectTableSql,
+      statement => statement.setString(1, table),
+      rows => if rows.next() then Option(rows.getString(1)).getOrElse("") else "",
+    )
+
+  private val SelectTableSql: String =
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?"
+
   private def hasColumn(sql: Sql, table: String, column: String): Boolean =
     sql.query(s"PRAGMA table_info($table)", _ => (), rows => containsName(rows, column))
 

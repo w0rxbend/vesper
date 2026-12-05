@@ -8,6 +8,7 @@ object ContactTables:
       sql.update(RequestsSql, _ => ())
       sql.update(PendingIndexSql, _ => ())
       sql.update(ContactsSql, _ => ())
+      sql.update(ContactsByHighSql, _ => ())
       sql.update(SendsSql, _ => ())
       sql.update(SendsIndexSql, _ => ())
       sql.update(BookmarksSql, _ => ())
@@ -33,6 +34,10 @@ object ContactTables:
       "account_high TEXT NOT NULL REFERENCES accounts(id), " +
       "PRIMARY KEY (account_low, account_high), " +
       "CHECK (account_low < account_high))"
+
+  // The primary key serves lookups by account_low; contact lists and presence also look up by account_high.
+  private val ContactsByHighSql: String =
+    "CREATE INDEX IF NOT EXISTS contacts_by_high ON contacts(account_high)"
 
   private val SendsSql: String =
     "CREATE TABLE IF NOT EXISTS contact_request_sends (" +

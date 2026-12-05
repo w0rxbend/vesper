@@ -13,12 +13,13 @@ import com.worxbend.vesper.room.RoomFacts
 import com.worxbend.vesper.room.RoomId
 import com.worxbend.vesper.room.Rooms
 
-final class Deletions(store: Store, rooms: Rooms, files: Files):
+/** Message deletion and deletion requests. `onErased` hears of every deleted message after its commit. */
+final class Deletions(store: Store, rooms: Rooms, files: Files, onErased: (RoomId, MessageId) => Unit):
   def remove(accountId: AccountId, messageId: MessageId): Either[MessageRefusal, Unit] =
     store.transact(sql => removeIn(sql, accountId, messageId)) match
       case Left(refusal) => Left(refusal)
-      case Right(storedIds) =>
-        unlink(storedIds)
+      case Right(erased) =>
+        afterErase(erased)
         Right(())
 
   // Insert first. The unique index is the claim; a prior read misses a concurrent insert.
@@ -57,23 +58,27 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
     "UPDATE deletion_requests SET status = ? WHERE id = ? AND status = 'pending'"
   private val DeleteRequests: String = "DELETE FROM deletion_requests WHERE message_id = ?"
   private val DeleteMessage: String = "DELETE FROM messages WHERE id = ?"
+  private val InsertTombstone: String =
+    "INSERT OR REPLACE INTO message_deletions(message_id, room_id, message_rowid, created_at, deleted_at) " +
+      "SELECT id, room_id, rowid, created_at, ? FROM messages WHERE id = ?"
 
-  private def unlink(storedIds: Vector[FileId]): Unit =
-    // Rows are committed. Unlink only after that, so a rollback keeps the bytes.
-    files.discard(storedIds)
+  // Rows are committed. Unlink only after that, so a rollback keeps the bytes.
+  private def afterErase(erased: Erased): Unit =
+    files.discard(erased.fileIds)
+    onErased(erased.place.roomId, erased.place.messageId)
 
   private def accepted(removed: Either[MessageRefusal, Removed]): Either[MessageRefusal, DeletionRequest] =
     removed match
       case Left(refusal) => Left(refusal)
-      case Right(erased) =>
-        unlink(erased.fileIds)
-        Right(erased.request.copy(status = DeletionStatus.Accepted))
+      case Right(done) =>
+        afterErase(done.erased)
+        Right(done.request.copy(status = DeletionStatus.Accepted))
 
   private def removeIn(
     sql: Sql,
     accountId: AccountId,
     messageId: MessageId,
-  ): Either[MessageRefusal, Vector[FileId]] =
+  ): Either[MessageRefusal, Erased] =
     place(sql, messageId) match
       case None => Left(MessageRefusal.Denied)
       case Some(found) => removeFound(sql, accountId, found)
@@ -82,7 +87,7 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
     sql: Sql,
     accountId: AccountId,
     found: MessagePlace,
-  ): Either[MessageRefusal, Vector[FileId]] =
+  ): Either[MessageRefusal, Erased] =
     if !rooms.isMember(sql, found.roomId, accountId) then Left(MessageRefusal.Denied)
     else removeAllowed(sql, accountId, found)
 
@@ -90,9 +95,9 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
     sql: Sql,
     accountId: AccountId,
     found: MessagePlace,
-  ): Either[MessageRefusal, Vector[FileId]] =
+  ): Either[MessageRefusal, Erased] =
     rooms.facts(sql, found.roomId) match
-      case Some(facts) if canDelete(facts, accountId) => Right(erase(sql, found.messageId))
+      case Some(facts) if canDelete(facts, accountId) => Right(erase(sql, found))
       case _ => Left(MessageRefusal.Denied)
 
   private def canDelete(facts: RoomFacts, accountId: AccountId): Boolean =
@@ -189,8 +194,9 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
     accountId: AccountId,
     request: DeletionRequest,
   ): Either[MessageRefusal, Removed] =
-    if !creatorOf(sql, accountId, request.messageId) then Left(MessageRefusal.Denied)
-    else Right(new Removed(request, erase(sql, request.messageId)))
+    place(sql, request.messageId) match
+      case Some(found) if groupCreator(sql, accountId, found.roomId) => Right(new Removed(request, erase(sql, found)))
+      case _ => Left(MessageRefusal.Denied)
 
   private def declineIn(
     sql: Sql,
@@ -257,11 +263,16 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
       case Some(found) => rooms.isMember(sql, found.roomId, accountId)
       case None => false
 
-  private def erase(sql: Sql, messageId: MessageId): Vector[FileId] =
-    val storedIds = files.detach(sql, messageId)
-    deleteRequests(sql, messageId)
-    deleteMessage(sql, messageId)
-    storedIds
+  private def erase(sql: Sql, found: MessagePlace): Erased =
+    val storedIds = files.detach(sql, found.messageId)
+    deleteRequests(sql, found.messageId)
+    sql.update(InsertTombstone, statement => bindTombstone(statement, found.messageId))
+    deleteMessage(sql, found.messageId)
+    new Erased(found, storedIds)
+
+  private def bindTombstone(statement: PreparedStatement, messageId: MessageId): Unit =
+    statement.setLong(1, System.currentTimeMillis())
+    statement.setString(2, messageId.text)
 
   private def deleteRequests(sql: Sql, messageId: MessageId): Unit =
     sql.update(DeleteRequests, statement => statement.setString(1, messageId.text))
@@ -389,7 +400,8 @@ final class Deletions(store: Store, rooms: Rooms, files: Files):
   private val RequesterIdOffset: Int = 3
 
   private final class MessagePlace(val messageId: MessageId, val roomId: RoomId)
-  private final class Removed(val request: DeletionRequest, val fileIds: Vector[FileId])
+  private final class Erased(val place: MessagePlace, val fileIds: Vector[FileId])
+  private final class Removed(val request: DeletionRequest, val erased: Erased)
   private final class VisiblePage(val accountId: AccountId, val roomId: RoomId, val messageIds: Vector[MessageId])
 
 object Deletions:

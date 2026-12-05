@@ -53,6 +53,18 @@ final class Store private (writer: Connection, readers: ArrayBlockingQueue[Conne
       Store.execute(writer, "PRAGMA optimize")
     }
 
+  /**
+   * Like `optimize`, but checks every table, not only those this connection has
+   * queried. Run it at startup: the writer has touched few tables by then, and a
+   * table that grew since its last statistics (accounts after the first sign-ups)
+   * would otherwise keep row counts so low that the planner scans it. The mask is
+   * SQLite's documented setting for long-running applications.
+   */
+  def optimizeAllTables(): Unit =
+    writer.synchronized {
+      Store.execute(writer, "PRAGMA optimize = 0x10002")
+    }
+
   /** Refreshes statistics, then closes every connection. All failures are reported, none stops the closing. */
   def close(): Unit =
     val optimizeFailure =

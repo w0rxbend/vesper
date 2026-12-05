@@ -58,7 +58,13 @@ class AccountTests extends munit.FunSuite:
 
       val seen = getAccount(port, rawCookie)
       assertEquals(seen.statusCode(), 200)
-      assertEquals(ujson.read(seen.body()), account)
+      val seenBody = ujson.read(seen.body())
+      // The read adds the round 2 profile fields; the registration fields match.
+      assertEquals(ujson.Obj.from(seenBody.obj.filter((key, _) => account.obj.contains(key))), account)
+      assertEquals(seenBody("status").str, "online")
+      assertEquals(seenBody("statusText").str, "")
+      assertEquals(seenBody("accent").str, "#7c5cff")
+      assertEquals(seenBody("avatarUrl"), ujson.Null)
       assertEquals(scalar(database, "SELECT expires_at FROM sessions"), expiry)
 
   test("a handle outside the pattern is invalid"):

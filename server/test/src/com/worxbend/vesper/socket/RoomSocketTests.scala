@@ -86,27 +86,35 @@ class RoomSocketTests extends munit.FunSuite:
         adaSocket.close()
         beaSocket.close()
 
-  test("a connected member who has not joined does not receive the commit"):
+  // Members who are not looking at the room still get its messages: their room list, unread
+  // counts, and message notifications follow them. Accounts outside the room get nothing.
+  test("a connected member who has not joined receives the commit and a non-member does not"):
     withServer: (port, _) =>
       val ada = register(port, "ada@example.com", "ada", "Ada")
       val bea = register(port, "bea@example.com", "bea", "Bea")
+      register(port, "cyd@example.com", "cyd", "Cyd")
       val adaCookie = signIn(port, "ada@example.com")
       val beaCookie = signIn(port, "bea@example.com")
+      val cyCookie = signIn(port, "cyd@example.com")
       acceptContact(port, adaCookie, beaCookie, bea)
       val roomId = openDirect(port, adaCookie, bea)
       val adaSocket = connect(port, adaCookie)
       val beaSocket = connect(port, beaCookie)
+      val cySocket = connect(port, cyCookie)
       try
         adaSocket.send(joinCommand(roomId))
         adaSocket.await(rosterOf(roomId, Set(ada)))
-        val posted = postMessage(port, adaCookie, roomId, "only-joined", UUID.randomUUID().toString)
+        val posted = postMessage(port, adaCookie, roomId, "for-members", UUID.randomUUID().toString)
         assertEquals(posted.statusCode(), 200)
         val messageId = ujson.read(posted.body())("id").str
         adaSocket.await(isMessage(messageId))
-        beaSocket.quiet()
+        val beaFrame = beaSocket.await(isMessage(messageId))
+        assertEquals(beaFrame("roomId").str, roomId)
+        cySocket.quiet()
       finally
         adaSocket.close()
         beaSocket.close()
+        cySocket.close()
 
   test("a later join does not receive an earlier message"):
     withServer: (port, _) =>

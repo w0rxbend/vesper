@@ -24,7 +24,12 @@ import com.worxbend.vesper.http.ApiSupport
 import upickle.default.ReadWriter
 import upickle.default.write
 
-final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Vector[AccountId]):
+final class RoomRoutes(
+  api: ApiSupport,
+  rooms: Rooms,
+  participants: RoomId => Vector[AccountId],
+  notices: RoomNotices,
+):
   def route: Route =
     pathPrefix("api"):
       concat(postRoom, roomRoutes, inviteRoutes)
@@ -89,7 +94,11 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
 
   private def inviteItem: Route =
     pathPrefix(PathMatchers.JavaUUID): inviteId =>
-      concat(invitePost(inviteId, "accept", accepted), invitePost(inviteId, "revoke", revoked))
+      concat(
+        invitePost(inviteId, "accept", accepted),
+        invitePost(inviteId, "revoke", revoked),
+        invitePost(inviteId, "decline", declined),
+      )
 
   private def invitePost(
     inviteId: UUID,
@@ -132,13 +141,22 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
     roomId: UUID,
     inviteeId: AccountId,
   ): Either[RoomRefusal, Invite] =
-    rooms.invite(accountId, RoomId(roomId.toString), inviteeId, newId())
+    val issued = rooms.invite(accountId, RoomId(roomId.toString), inviteeId, newId())
+    issued.foreach(notices.invited)
+    issued.map(_.invite)
 
   private def accepted(accountId: AccountId, inviteId: UUID): HttpResponse =
     inviteResponse(rooms.accept(accountId, inviteId.toString))
 
   private def revoked(accountId: AccountId, inviteId: UUID): HttpResponse =
     inviteResponse(rooms.revoke(accountId, inviteId.toString))
+
+  private def declined(accountId: AccountId, inviteId: UUID): HttpResponse =
+    rooms.decline(accountId, inviteId.toString) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(invite) =>
+        notices.inviteDeclined(invite)
+        HttpResponse(StatusCodes.NoContent)
 
   private def readName(rawJson: String): Either[RoomRefusal, String] =
     JsonBody.fields(rawJson).left.map(fromAccount).flatMap(nameField)
@@ -215,7 +233,7 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
     )
 
   private def memberJson(member: AccountCard): MemberJson =
-    MemberJson(member.id.text, member.handle, member.displayName)
+    MemberJson(member.id.text, member.handle, member.displayName, AccountCard.avatarUrl(member.id, member.avatarFileId))
 
   private def inviteBody(invite: Invite): String =
     write(inviteJson(invite))
@@ -232,6 +250,8 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
       InviteStatus.text(row.invite.status),
       row.handle,
       row.displayName,
+      row.roomName,
+      memberJson(row.inviter),
     )
 
   private def inviteJson(invite: Invite): InviteJson =
@@ -249,7 +269,8 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
   private def newId(): String =
     UUID.randomUUID().toString
 
-  private final case class MemberJson(id: String, handle: String, displayName: String) derives ReadWriter
+  private final case class MemberJson(id: String, handle: String, displayName: String, avatarUrl: Option[String])
+      derives ReadWriter
   private final case class RoomJson(
     id: String,
     name: String,
@@ -273,4 +294,6 @@ final class RoomRoutes(api: ApiSupport, rooms: Rooms, participants: RoomId => Ve
     status: String,
     handle: String,
     displayName: String,
+    roomName: String,
+    inviter: MemberJson,
   ) derives ReadWriter

@@ -5,9 +5,10 @@ import java.sql.ResultSet
 import scala.annotation.tailrec
 import com.worxbend.vesper.Sql
 import com.worxbend.vesper.Store
-import com.worxbend.vesper.account.AccountCard
 import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.account.AccountSearch
+import com.worxbend.vesper.account.AccountVisibility
+import com.worxbend.vesper.profile.SettingsDocument
 
 final class Bookmarks(store: Store, accounts: AccountSearch):
   def addAccount(
@@ -44,10 +45,15 @@ final class Bookmarks(store: Store, accounts: AccountSearch):
     "DELETE FROM bookmarks WHERE id = ? AND owner_id = ?"
   private val CountMembership: String =
     "SELECT COUNT(*) FROM memberships WHERE room_id = ? AND account_id = ?"
+  // min/max put the two ids in the stored pair order of contacts and direct rooms.
   private val SelectAccountPins: String =
-    "SELECT b.id, a.id, a.handle, a.display_name FROM bookmarks AS b " +
-      "JOIN accounts AS a ON a.id = b.account_id " +
-      "WHERE b.owner_id = ? AND b.account_id IS NOT NULL ORDER BY a.handle, b.id"
+    "SELECT b.id, a.id, a.handle, a.display_name, " + AccountVisibility.avatarSql("?1", "a") + ", " +
+      "a.status, a.status_text, " +
+      SettingsDocument.showStatusSql("a.id") + ", " +
+      "EXISTS (SELECT 1 FROM contacts c WHERE c.account_low = min(a.id, ?1) AND c.account_high = max(a.id, ?1)), " +
+      "(SELECT r.id FROM rooms r WHERE r.direct = 1 AND r.pair_low = min(a.id, ?1) AND r.pair_high = max(a.id, ?1)) " +
+      "FROM bookmarks AS b JOIN accounts AS a ON a.id = b.account_id " +
+      "WHERE b.owner_id = ?1 AND b.account_id IS NOT NULL ORDER BY a.handle, b.id"
   private val SelectRoomPins: String =
     "SELECT b.id, b.room_id, r.direct, r.name, (" +
       "SELECT a.display_name FROM memberships AS m JOIN accounts AS a ON a.id = m.account_id " +
@@ -175,10 +181,8 @@ final class Bookmarks(store: Store, accounts: AccountSearch):
     if !rows.next() then found else reversePins(rows, read(rows) :: found, read)
 
   private def accountPin(rows: ResultSet): ListedBookmark =
-    ListedBookmark.OnAccount(
-      rows.getString(1),
-      AccountCard(AccountId(rows.getString(2)), rows.getString(3), rows.getString(4)),
-    )
+    val isContact = rows.getInt(9) == 1
+    ListedBookmark.OnAccount(rows.getString(1), ContactCard.from(rows, 2), isContact, Option(rows.getString(10)))
 
   private def roomPin(rows: ResultSet): ListedBookmark =
     ListedBookmark.OnRoom(rows.getString(1), rows.getString(2), shownName(rows))
@@ -194,5 +198,6 @@ final class Bookmarks(store: Store, accounts: AccountSearch):
     raw.filter(name => name.nonEmpty && name.length <= RoomNameLimit)
 
 private[contact] enum ListedBookmark:
-  case OnAccount(id: String, card: AccountCard)
+  /** `person` carries presence inputs; they are shown only when `isContact`. */
+  case OnAccount(id: String, person: ContactCard, isContact: Boolean, directRoomId: Option[String])
   case OnRoom(id: String, roomId: String, name: Option[String])

@@ -21,10 +21,16 @@ final class Accounts(store: Store, random: SecureRandom):
       case Some(login) => acceptPassword(password, login)
       case None => denyUnknown(password)
 
-  def updateDisplayName(accountId: AccountId, displayName: String): Either[AccountRefusal, Account] =
+  /** The account with its profile, or None when the id is unknown. */
+  def view(accountId: AccountId): Option[AccountView] =
+    store.read(sql => loadView(sql, accountId))
+
+  /** Applies the fields `edit` sets and leaves the others as stored. */
+  def updateProfile(accountId: AccountId, edit: ProfileEdit): Either[AccountRefusal, AccountView] =
     store.transact { sql =>
-      val updated = sql.update(UpdateDisplayName, statement => bindDisplayName(statement, displayName, accountId))
-      if updated == 1 then Right(load(sql, accountId)) else Left(AccountRefusal.Unauthenticated)
+      val updated = sql.update(UpdateProfile, statement => bindEdit(statement, edit, accountId))
+      if updated == 1 then loadView(sql, accountId).toRight(AccountRefusal.Unauthenticated)
+      else Left(AccountRefusal.Unauthenticated)
     }
 
   private val AttemptCap: Int = 5
@@ -38,8 +44,12 @@ final class Accounts(store: Store, random: SecureRandom):
     "SELECT id, email, handle, display_name, password_hash FROM accounts WHERE email = ?"
   private val SelectAccount: String =
     "SELECT id, email, handle, display_name FROM accounts WHERE id = ?"
-  private val UpdateDisplayName: String =
-    "UPDATE accounts SET display_name = ? WHERE id = ?"
+  private val SelectView: String =
+    "SELECT id, email, handle, display_name, status, status_text, accent, avatar_file_id FROM accounts WHERE id = ?"
+  // A NULL parameter keeps the stored value, so one statement serves every subset of fields.
+  private val UpdateProfile: String =
+    "UPDATE accounts SET display_name = COALESCE(?, display_name), status_text = COALESCE(?, status_text), " +
+      "status = COALESCE(?, status), accent = COALESCE(?, accent) WHERE id = ?"
   private val DeleteOldAttempts: String =
     "DELETE FROM registration_attempts WHERE attempted_at <= ?"
   private val InsertAttempt: String =
@@ -138,19 +148,25 @@ final class Accounts(store: Store, random: SecureRandom):
     if PasswordHasher.matchesUnknown(password) then Left(AccountRefusal.Denied)
     else Left(AccountRefusal.Denied)
 
-  private def load(sql: Sql, accountId: AccountId): Account =
-    sql.query(SelectAccount, statement => statement.setString(1, accountId.text), readRequired)
+  private def loadView(sql: Sql, accountId: AccountId): Option[AccountView] =
+    sql.query(SelectView, statement => statement.setString(1, accountId.text), readView)
 
-  private def readRequired(rows: ResultSet): Account =
-    if rows.next() then readAccount(rows)
-    else throw IllegalStateException("account row missing after update")
+  private def readView(rows: ResultSet): Option[AccountView] =
+    if !rows.next() then None
+    else Some(AccountView(readAccount(rows), readProfile(rows)))
+
+  private def readProfile(rows: ResultSet): Profile =
+    Profile(AccountStatus.stored(rows.getString(5)), rows.getString(6), rows.getString(7), Option(rows.getString(8)))
 
   private def readAccount(rows: ResultSet): Account =
     Account(AccountId(rows.getString(1)), rows.getString(2), rows.getString(3), rows.getString(4))
 
-  private def bindDisplayName(statement: PreparedStatement, displayName: String, accountId: AccountId): Unit =
-    statement.setString(1, displayName)
-    statement.setString(2, accountId.text)
+  private def bindEdit(statement: PreparedStatement, edit: ProfileEdit, accountId: AccountId): Unit =
+    statement.setString(1, edit.displayName.orNull)
+    statement.setString(2, edit.statusText.orNull)
+    statement.setString(3, edit.status.map(AccountStatus.text).orNull)
+    statement.setString(4, edit.accent.orNull)
+    statement.setString(5, accountId.text)
 
   private def newSalt(): Array[Byte] =
     val salt = new Array[Byte](PasswordHasher.SaltByteCount)

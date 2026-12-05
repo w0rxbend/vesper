@@ -3,8 +3,11 @@ package com.worxbend.vesper.socket
 import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.call.CallTicket
 import com.worxbend.vesper.message.Message
+import com.worxbend.vesper.message.MessageId
 import com.worxbend.vesper.message.MessageKind
 import com.worxbend.vesper.room.CallMode
+import com.worxbend.vesper.room.Invite
+import com.worxbend.vesper.room.IssuedInvite
 import com.worxbend.vesper.room.RoomId
 
 /** Server-to-client frames. Each is rendered once and the same string goes to every recipient. */
@@ -69,6 +72,30 @@ object SocketJson:
       "token" -> ticket.token,
       "mode" -> CallMode.text(ticket.mode),
     ).render()
+
+  def read(roomId: RoomId, messageId: MessageId): String =
+    ujson.Obj("type" -> "read", "roomId" -> roomId.text, "messageId" -> messageId.text).render()
+
+  def messageDeleted(roomId: RoomId, messageId: MessageId): String =
+    ujson.Obj("type" -> "messageDeleted", "roomId" -> roomId.text, "messageId" -> messageId.text).render()
+
+  def invite(issued: IssuedInvite): String =
+    ujson.Obj(
+      "type" -> "invite",
+      "inviteId" -> issued.invite.id,
+      "roomId" -> issued.invite.roomId.text,
+      "roomName" -> issued.roomName,
+      "inviterId" -> issued.invite.fromId.text,
+    ).render()
+
+  def inviteDeclined(invite: Invite): String =
+    ujson.Obj("type" -> "inviteDeclined", "inviteId" -> invite.id, "roomId" -> invite.roomId.text).render()
+
+  def settings(version: Long): String =
+    ujson.Obj("type" -> "settings", "version" -> version.toDouble).render()
+
+  def presence(accountId: AccountId, status: String): String =
+    ujson.Obj("type" -> "presence", "accountId" -> accountId.text, "status" -> status).render()
 
   val pong: String = ujson.Obj("type" -> "pong").render()
 

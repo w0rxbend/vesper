@@ -1,6 +1,7 @@
 package com.worxbend.vesper.room
 
 import com.worxbend.vesper.Schema
+import com.worxbend.vesper.Sql
 import com.worxbend.vesper.Store
 
 object RoomTables:
@@ -12,7 +13,8 @@ object RoomTables:
       Schema.addColumnIfMissing(sql, "rooms", "created_at", "INTEGER NOT NULL DEFAULT 0")
       sql.update(DirectPairSql, _ => ())
       sql.update(MembershipsSql, _ => ())
-      sql.update(InvitesSql, _ => ())
+      sql.update(invitesTable("invites"), _ => ())
+      allowDeclinedInvites(sql)
       sql.update(PendingInviteSql, _ => ())
       sql.update(MemberRoomsSql, _ => ())
       ()
@@ -66,13 +68,32 @@ object RoomTables:
       "account_id TEXT NOT NULL REFERENCES accounts(id), " +
       "PRIMARY KEY (room_id, account_id))"
 
-  private val InvitesSql: String =
-    "CREATE TABLE IF NOT EXISTS invites (" +
+  private def invitesTable(name: String): String =
+    "CREATE TABLE IF NOT EXISTS " + name + " (" +
       "id TEXT PRIMARY KEY, " +
       "room_id TEXT NOT NULL REFERENCES rooms(id), " +
       "from_id TEXT NOT NULL REFERENCES accounts(id), " +
       "to_id TEXT NOT NULL REFERENCES accounts(id), " +
-      "status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked')))"
+      "status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'revoked', 'declined')))"
+
+  /**
+   * SQLite cannot change a CHECK constraint in place. A database from before invites
+   * could be declined gets its invites table rebuilt with the wider CHECK, rows kept.
+   * Nothing references invites, so dropping the old table breaks no foreign key.
+   */
+  private def allowDeclinedInvites(sql: Sql): Unit =
+    if !Schema.tableDefinition(sql, "invites").contains("'declined'") then
+      sql.update(invitesTable(RebuiltInvites), _ => ())
+      sql.update(CopyInvitesSql, _ => ())
+      sql.update("DROP TABLE invites", _ => ())
+      sql.update("ALTER TABLE " + RebuiltInvites + " RENAME TO invites", _ => ())
+      ()
+
+  private val RebuiltInvites: String = "invites_rebuilt"
+
+  private val CopyInvitesSql: String =
+    "INSERT INTO " + RebuiltInvites + "(id, room_id, from_id, to_id, status) " +
+      "SELECT id, room_id, from_id, to_id, status FROM invites"
 
   private val PendingInviteSql: String =
     "CREATE UNIQUE INDEX IF NOT EXISTS invites_one_pending " +

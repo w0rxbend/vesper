@@ -23,10 +23,12 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     stored
 
   def appendCallStarted(sql: Sql, line: CallLine, mode: CallMode, createdAt: Long): Message =
+    advanceSequence(sql)
     sql.update(InsertCallStarted, statement => bindCall(statement, line, mode, createdAt))
     callMessage(line, mode, MessageKind.CallStarted, createdAt)
 
   def appendCallEnded(sql: Sql, line: CallLine, mode: CallMode, createdAt: Long): Message =
+    advanceSequence(sql)
     sql.update(InsertCallEnded, statement => bindCall(statement, line, mode, createdAt))
     callMessage(line, mode, MessageKind.CallEnded, createdAt)
 
@@ -48,17 +50,42 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
   )(decorate: (Sql, Vector[Message]) => A): Either[MessageRefusal, A] =
     store.read(sql => pageForMember(sql, accountId, roomId, before).map(loaded => decorate(sql, loaded)))
 
+  /**
+   * Loads up to `Messages.DeltaLimit` messages strictly newer than `after`, oldest
+   * first, with the ids of messages deleted since `after` was written. `after` may
+   * itself be deleted: its tombstone still marks the place, until tombstones expire.
+   */
+  def since[A](
+    accountId: AccountId,
+    roomId: RoomId,
+    after: MessageId,
+  )(decorate: (Sql, Vector[Message]) => A): Either[MessageRefusal, Delta[A]] =
+    store.read { sql =>
+      if !rooms.isMember(sql, roomId, accountId) then Left(MessageRefusal.Denied)
+      else
+        cursorOf(sql, roomId, after) match
+          case None => Left(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
+          case Some(cursor) => Right(deltaFrom(sql, roomId, cursor, decorate))
+    }
+
   private val PageLimit: Int = 50
   private val SqliteConstraint: Int = 19
   private val SqliteConstraintUnique: Int = 2067
   private val MessageColumns: String =
     "id, room_id, author_id, body, client_message_id, kind, created_at"
+  // Every insert takes its rowid from message_sequence, moved forward just before by
+  // AdvanceSequence in the same transaction, so a rowid is never handed out twice.
+  // MAX with the table's own highest rowid keeps rows inserted by hand from colliding.
+  private val AdvanceSequence: String =
+    "UPDATE message_sequence SET last = MAX(last, COALESCE((SELECT MAX(rowid) FROM messages), 0)) + 1"
+  private val InsertPrefix: String =
+    "INSERT INTO messages(rowid, " + MessageColumns + ") VALUES ((SELECT last FROM message_sequence), "
   private val InsertMessage: String =
-    "INSERT INTO messages(" + MessageColumns + ") VALUES (?, ?, ?, ?, ?, 'text', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'text', ?)"
   private val InsertCallStarted: String =
-    "INSERT INTO messages(" + MessageColumns + ") VALUES (?, ?, ?, ?, ?, 'call_started', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'call_started', ?)"
   private val InsertCallEnded: String =
-    "INSERT INTO messages(" + MessageColumns + ") VALUES (?, ?, ?, ?, ?, 'call_ended', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'call_ended', ?)"
   private val SelectAuthor: String =
     "SELECT author_id FROM messages WHERE id = ?"
   private val SelectByClient: String =
@@ -67,6 +94,16 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     "SELECT rowid FROM messages WHERE id = ? AND room_id = ?"
   private val SelectNewest: String =
     "SELECT " + MessageColumns + " FROM messages WHERE room_id = ? ORDER BY rowid DESC LIMIT " + PageLimit
+  private val SelectCursor: String =
+    "SELECT rowid, created_at FROM messages WHERE id = ?1 AND room_id = ?2 " +
+      "UNION ALL SELECT message_rowid, created_at FROM message_deletions WHERE message_id = ?1 AND room_id = ?2 " +
+      "LIMIT 1"
+  // One row past the limit tells whether more messages wait after this delta.
+  private val SelectNewer: String =
+    "SELECT " + MessageColumns + " FROM messages " +
+      "WHERE room_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT " + (Messages.DeltaLimit + 1)
+  private val SelectDeletedSince: String =
+    "SELECT message_id FROM message_deletions WHERE room_id = ? AND deleted_at >= ? ORDER BY deleted_at, message_id"
   private val SelectOlder: String =
     "SELECT " + MessageColumns + " FROM messages " +
       "WHERE room_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT " + PageLimit
@@ -77,7 +114,12 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
       else Right(writeRow(sql, draft, createdAt))
     }
 
+  private def advanceSequence(sql: Sql): Unit =
+    if sql.update(AdvanceSequence, _ => ()) != 1 then
+      throw IllegalStateException("The message_sequence row is missing.")
+
   private def writeRow(sql: Sql, draft: TextPost, createdAt: Long): Message =
+    advanceSequence(sql)
     sql.update(InsertMessage, statement => bindInsert(statement, draft, createdAt))
     postedMessage(draft, createdAt)
 
@@ -125,6 +167,32 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     storedRowId(sql, roomId, messageId) match
       case None => Left(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
       case Some(rowId) => Right(olderThan(sql, roomId, rowId))
+
+  private def cursorOf(sql: Sql, roomId: RoomId, messageId: MessageId): Option[Cursor] =
+    sql.query(SelectCursor, statement => bindMessage(statement, messageId, roomId), readCursor)
+
+  private def deltaFrom[A](
+    sql: Sql,
+    roomId: RoomId,
+    cursor: Cursor,
+    decorate: (Sql, Vector[Message]) => A,
+  ): Delta[A] =
+    val newer = sql.query(SelectNewer, statement => bindOlder(statement, roomId, cursor.rowId), readPage)
+    val deletedIds = sql.query(SelectDeletedSince, statement => bindDeletedSince(statement, roomId, cursor), readIds)
+    val page = newer.take(Messages.DeltaLimit)
+    Delta(decorate(sql, page), newer.length > Messages.DeltaLimit, deletedIds)
+
+  private def readCursor(rows: ResultSet): Option[Cursor] =
+    if !rows.next() then None else Some(new Cursor(rows.getLong(1), rows.getLong(2)))
+
+  private def readIds(rows: ResultSet): Vector[MessageId] =
+    val found = Vector.newBuilder[MessageId]
+    while rows.next() do found += MessageId(rows.getString(1))
+    found.result()
+
+  private def bindDeletedSince(statement: PreparedStatement, roomId: RoomId, cursor: Cursor): Unit =
+    statement.setString(1, roomId.text)
+    statement.setLong(2, cursor.createdAt)
 
   private def newest(sql: Sql, roomId: RoomId): Vector[Message] =
     sql.query(SelectNewest, statement => bindRoom(statement, roomId), readPage)
@@ -225,3 +293,12 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
 
   private def sqlMessage(failure: SQLException): String =
     Option(failure.getMessage).getOrElse("")
+
+  private final class Cursor(val rowId: Long, val createdAt: Long)
+
+object Messages:
+  /** Most messages one `after` delta returns. */
+  val DeltaLimit: Int = 200
+
+/** One `after` delta: the decorated page, whether more newer messages wait, and ids deleted since the cursor. */
+final case class Delta[A](page: A, hasMore: Boolean, deletedIds: Vector[MessageId])

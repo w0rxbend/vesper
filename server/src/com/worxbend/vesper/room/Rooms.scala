@@ -8,6 +8,7 @@ import com.worxbend.vesper.Store
 import com.worxbend.vesper.account.AccountCard
 import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.account.AccountSearch
+import com.worxbend.vesper.account.AccountVisibility
 import com.worxbend.vesper.contact.Contacts
 
 final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
@@ -40,7 +41,7 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
     roomId: RoomId,
     toId: AccountId,
     inviteId: String,
-  ): Either[RoomRefusal, Invite] =
+  ): Either[RoomRefusal, IssuedInvite] =
     if fromId == toId then Left(RoomRefusal.Invalid(RoomRefusal.SelfInvite))
     else store.transact(sql => inviteContact(sql, new InviteDraft(fromId, roomId, toId, inviteId)))
 
@@ -50,8 +51,13 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
   def revoke(accountId: AccountId, inviteId: String): Either[RoomRefusal, Invite] =
     store.transact(sql => revokeLoaded(sql, accountId, loadInvite(sql, inviteId)))
 
+  /** The invitee turns the invite down. It leaves the invitee's list; the inviter sees it as declined. */
+  def decline(accountId: AccountId, inviteId: String): Either[RoomRefusal, Invite] =
+    store.transact(sql => declineLoaded(sql, accountId, loadInvite(sql, inviteId)))
+
+  /** Invites the account sent, and pending or settled invites it received that it did not decline. */
   def invitesFor(accountId: AccountId): Vector[ListedInvite] =
-    store.read(sql => sql.query(SelectInvitesFor, statement => bindThree(statement, accountId), collectInvites))
+    store.read(sql => sql.query(SelectInvitesFor, statement => statement.setString(1, accountId.text), collectInvites))
 
   def isMember(accountId: AccountId, roomId: RoomId): Boolean =
     store.read(sql => isMember(sql, roomId, accountId))
@@ -136,7 +142,7 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
       "FROM rooms r LEFT JOIN messages m ON m.id = r.call_id " +
       "WHERE r.call_mode != 'idle' AND r.call_id IS NOT NULL"
   private val SelectMembers: String =
-    "SELECT a.id, a.handle, a.display_name FROM memberships m " +
+    "SELECT a.id, a.handle, a.display_name, a.avatar_file_id FROM memberships m " +
       "JOIN accounts a ON a.id = m.account_id WHERE m.room_id = ? ORDER BY m.rowid"
   private val SelectMember: String =
     "SELECT 1 FROM memberships WHERE room_id = ? AND account_id = ?"
@@ -145,10 +151,13 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
   private val SelectInvite: String =
     "SELECT id, room_id, from_id, to_id, status FROM invites WHERE id = ?"
   private val SelectInvitesFor: String =
-    "SELECT i.id, i.room_id, i.from_id, i.to_id, i.status, other.handle, other.display_name " +
+    "SELECT i.id, i.room_id, i.from_id, i.to_id, i.status, other.handle, other.display_name, " +
+      "r.name, inviter.handle, inviter.display_name, " + AccountVisibility.avatarSql("?1", "inviter") + " " +
       "FROM invites AS i JOIN accounts AS other ON other.id = " +
-      "CASE WHEN i.to_id = ? THEN i.from_id ELSE i.to_id END " +
-      "WHERE i.from_id = ? OR i.to_id = ? ORDER BY i.id"
+      "CASE WHEN i.to_id = ?1 THEN i.from_id ELSE i.to_id END " +
+      "JOIN rooms AS r ON r.id = i.room_id " +
+      "JOIN accounts AS inviter ON inviter.id = i.from_id " +
+      "WHERE i.from_id = ?1 OR (i.to_id = ?1 AND i.status <> 'declined') ORDER BY i.id"
   private val SelectPending: String =
     "SELECT id, room_id, from_id, to_id, status FROM invites " +
       "WHERE room_id = ? AND to_id = ? AND status = 'pending'"
@@ -311,7 +320,7 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
     else readReversed(rows, memberFrom(rows) :: found)
 
   private def memberFrom(rows: ResultSet): AccountCard =
-    AccountCard(AccountId(rows.getString(1)), rows.getString(2), rows.getString(3))
+    AccountCard(AccountId(rows.getString(1)), rows.getString(2), rows.getString(3), Option(rows.getString(4)))
 
   private def renameStored(sql: Sql, loaded: RoomRow, name: String): RoomView =
     sql.update(UpdateName, statement => bindName(statement, loaded.id, name))
@@ -321,10 +330,15 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
     statement.setString(1, name)
     statement.setString(2, roomId.text)
 
-  private def inviteContact(sql: Sql, draft: InviteDraft): Either[RoomRefusal, Invite] =
+  private def inviteContact(sql: Sql, draft: InviteDraft): Either[RoomRefusal, IssuedInvite] =
     if !isMember(sql, draft.roomId, draft.fromId) then Left(RoomRefusal.Denied)
-    else if isDirect(sql, draft.roomId) then Left(RoomRefusal.Denied)
-    else if isMember(sql, draft.roomId, draft.toId) then
+    else
+      findRoom(sql, draft.roomId) match
+        case Some(group) if !group.direct => inviteIntoGroup(sql, draft).map(IssuedInvite(_, group.name))
+        case _ => Left(RoomRefusal.Denied)
+
+  private def inviteIntoGroup(sql: Sql, draft: InviteDraft): Either[RoomRefusal, Invite] =
+    if isMember(sql, draft.roomId, draft.toId) then
       Left(RoomRefusal.Conflict(RoomRefusal.AlreadyMember))
     else if !accounts.exists(sql, draft.toId) then Left(RoomRefusal.Invalid(RoomRefusal.UnknownAccount))
     else if !contacts.areContacts(sql, draft.fromId, draft.toId) then
@@ -359,6 +373,7 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
       case InviteStatus.Pending => acceptPending(sql, invite)
       case InviteStatus.Accepted => Right(invite)
       case InviteStatus.Revoked => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
+      case InviteStatus.Declined => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
 
   private def acceptPending(sql: Sql, invite: Invite): Either[RoomRefusal, Invite] =
     if isDirect(sql, invite.roomId) then Left(RoomRefusal.Denied)
@@ -367,6 +382,7 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
 
   private def addMember(sql: Sql, invite: Invite): Invite =
     sql.update(InsertMember, statement => bindMember(statement, invite.roomId, invite.toId))
+    ReadMarkers.startAtNewest(sql, invite.toId, invite.roomId, System.currentTimeMillis())
     markInvite(sql, invite.id, InviteStatus.Accepted)
     invite.copy(status = InviteStatus.Accepted)
 
@@ -380,6 +396,21 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
       case InviteStatus.Pending => Right(markRevoked(sql, invite))
       case InviteStatus.Revoked => Right(invite)
       case InviteStatus.Accepted => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
+      case InviteStatus.Declined => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
+
+  private def declineLoaded(sql: Sql, accountId: AccountId, loaded: Option[Invite]): Either[RoomRefusal, Invite] =
+    loaded match
+      case Some(invite) if invite.toId == accountId => declineByInvitee(sql, invite)
+      case _ => Left(RoomRefusal.Denied)
+
+  private def declineByInvitee(sql: Sql, invite: Invite): Either[RoomRefusal, Invite] =
+    invite.status match
+      case InviteStatus.Pending =>
+        markInvite(sql, invite.id, InviteStatus.Declined)
+        Right(invite.copy(status = InviteStatus.Declined))
+      case InviteStatus.Declined => Right(invite)
+      case InviteStatus.Accepted => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
+      case InviteStatus.Revoked => Left(RoomRefusal.Invalid(RoomRefusal.InvalidRequest))
 
   private def markRevoked(sql: Sql, invite: Invite): Invite =
     markInvite(sql, invite.id, InviteStatus.Revoked)
@@ -402,11 +433,6 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
   private def readInvite(rows: ResultSet): Option[Invite] =
     if !rows.next() then None else Some(inviteFrom(rows))
 
-  private def bindThree(statement: PreparedStatement, accountId: AccountId): Unit =
-    statement.setString(1, accountId.text)
-    statement.setString(2, accountId.text)
-    statement.setString(3, accountId.text)
-
   private def collectInvites(rows: ResultSet): Vector[ListedInvite] =
     reverseInvites(rows, Nil).reverse.toVector
 
@@ -415,7 +441,9 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
     if !rows.next() then found else reverseInvites(rows, listedInvite(rows) :: found)
 
   private def listedInvite(rows: ResultSet): ListedInvite =
-    ListedInvite(inviteFrom(rows), rows.getString(6), rows.getString(7))
+    val invite = inviteFrom(rows)
+    val inviter = AccountCard(invite.fromId, rows.getString(9), rows.getString(10), Option(rows.getString(11)))
+    ListedInvite(invite, rows.getString(6), rows.getString(7), rows.getString(8), inviter)
 
   private def inviteFrom(rows: ResultSet): Invite =
     Invite(
@@ -451,7 +479,14 @@ final class Rooms(store: Store, accounts: AccountSearch, contacts: Contacts):
     val inviteId: String,
   )
 
-private[room] final case class ListedInvite(invite: Invite, handle: String, displayName: String)
+/** One GET /api/invites row: `handle` and `displayName` name the other side of the invite. */
+private[room] final case class ListedInvite(
+  invite: Invite,
+  handle: String,
+  displayName: String,
+  roomName: String,
+  inviter: AccountCard,
+)
 
 /** The running call on a room row. `callId` is the id of its call_started message. */
 final case class ActiveCall(mode: CallMode, callId: String)

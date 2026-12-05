@@ -1,5 +1,6 @@
 package com.worxbend.vesper.room
 
+import com.worxbend.vesper.account.AccountCard
 import com.worxbend.vesper.message.MessageKind
 
 /** JSON for GET /api/rooms. */
@@ -17,8 +18,15 @@ object RoomListJson:
       "callMode" -> CallMode.text(summary.callMode),
       "lastMessage" -> summary.lastMessage.fold[ujson.Value](ujson.Null)(lastMessage),
       "peer" -> summary.peer.fold[ujson.Value](ujson.Null) { card =>
-        ujson.Obj("id" -> card.id.text, "handle" -> card.handle, "displayName" -> card.displayName)
+        ujson.Obj(
+          "id" -> card.id.text,
+          "handle" -> card.handle,
+          "displayName" -> card.displayName,
+          "avatarUrl" -> AccountCard.avatarJson(card),
+        )
       },
+      "unreadCount" -> summary.unreadCount,
+      "lastReadMessageId" -> summary.lastReadMessageId.fold[ujson.Value](ujson.Null)(ujson.Str(_)),
     )
 
   private def lastMessage(last: LastMessage): ujson.Obj =

@@ -84,6 +84,38 @@ object TestKit:
           .build(),
       )
 
+    def patch(path: String, body: String, cookie: String): HttpResponse[String] =
+      sendJson("PATCH", path, body, cookie)
+
+    def put(path: String, body: String, cookie: String): HttpResponse[String] =
+      sendJson("PUT", path, body, cookie)
+
+    def delete(path: String, cookie: String): HttpResponse[String] =
+      send(withCookie(request(path), cookie).header("origin", AllowedOrigin).DELETE().build())
+
+    /** A raw-body PUT with the given content type, as an upload sends it. */
+    def putBytes(path: String, bytes: Array[Byte], contentType: String, cookie: String): HttpResponse[String] =
+      send(
+        withCookie(request(path), cookie)
+          .header("content-type", contentType)
+          .header("origin", AllowedOrigin)
+          .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
+          .build(),
+      )
+
+    /** Runs statements straight against the server's database, for setup a test cannot reach over HTTP. */
+    def execute(statements: String*): Unit =
+      TestKit.execute(database, statements*)
+
+    private def sendJson(method: String, path: String, body: String, cookie: String): HttpResponse[String] =
+      send(
+        withCookie(request(path), cookie)
+          .header("content-type", "application/json")
+          .header("origin", AllowedOrigin)
+          .method(method, HttpRequest.BodyPublishers.ofString(body))
+          .build(),
+      )
+
     def register(handle: String): Member =
       val email = handle + "@example.com"
       val created = post(
@@ -142,6 +174,16 @@ object TestKit:
 
     private def withCookie(builder: HttpRequest.Builder, cookie: String): HttpRequest.Builder =
       if cookie.isEmpty then builder else builder.header("cookie", "vesper_session=" + cookie)
+
+  /** Runs statements, one at a time, against a database file. */
+  def execute(database: Path, statements: String*): Unit =
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database.toAbsolutePath)
+    try
+      val statement = connection.createStatement()
+      statement.execute("PRAGMA busy_timeout = 5000")
+      statements.foreach(statement.execute)
+      statement.close()
+    finally connection.close()
 
   def cookieValue(response: HttpResponse[String]): String =
     val header = response.headers().firstValue("set-cookie").orElseThrow()

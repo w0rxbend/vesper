@@ -17,8 +17,10 @@ import org.apache.pekko.http.scaladsl.model.StatusCodes
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
 
+import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.account.AccountRoutes
 import com.worxbend.vesper.account.AccountSearch
+import com.worxbend.vesper.account.AccountSearchRoutes
 import com.worxbend.vesper.account.AccountTables
 import com.worxbend.vesper.account.Accounts
 import com.worxbend.vesper.account.SessionCookie
@@ -48,6 +50,17 @@ import com.worxbend.vesper.message.Deletions
 import com.worxbend.vesper.message.MessageRoutes
 import com.worxbend.vesper.message.MessageTables
 import com.worxbend.vesper.message.Messages
+import com.worxbend.vesper.presence.Presence
+import com.worxbend.vesper.profile.AvatarRoutes
+import com.worxbend.vesper.profile.Avatars
+import com.worxbend.vesper.profile.ProfileNotices
+import com.worxbend.vesper.profile.ProfileRoutes
+import com.worxbend.vesper.profile.Settings
+import com.worxbend.vesper.profile.SettingsRoutes
+import com.worxbend.vesper.room.ReadMarkerRoutes
+import com.worxbend.vesper.room.ReadMarkerTables
+import com.worxbend.vesper.room.ReadMarkers
+import com.worxbend.vesper.room.RoomId
 import com.worxbend.vesper.room.RoomRoutes
 import com.worxbend.vesper.room.RoomTables
 import com.worxbend.vesper.room.Rooms
@@ -67,6 +80,8 @@ object App:
   private val StopWait: FiniteDuration = FiniteDuration(10, TimeUnit.SECONDS)
   private val SessionCheckEvery: FiniteDuration = 60.seconds
   private val HousekeepingEvery: FiniteDuration = 1.minute
+  // Long enough to absorb a page reload without contacts seeing the account blink offline.
+  private val PresenceGrace: FiniteDuration = 2.seconds
 
   def main(args: Array[String]): Unit =
     listen(AppConfig.fromEnvironment(sys.env)).untilStopped()
@@ -100,10 +115,11 @@ object App:
     RoomTables.create(store)
     ContactTables.create(store)
     MessageTables.create(store)
+    ReadMarkerTables.create(store, System.currentTimeMillis())
     FileTables.create(store)
     DeletionTables.create(store)
     RoomTables.adoptLegacyCalls(store)
-    store.optimize()
+    store.optimizeAllTables()
 
   private def warnIfCallsDisabled(system: ActorSystem, config: AppConfig): Unit =
     if config.liveKit.credentials.isEmpty then
@@ -125,12 +141,19 @@ object App:
     private val search = new AccountSearch(store)
     private val contacts = new Contacts(store, search)
     private val rooms = new Rooms(store, search, contacts)
-    private val hub = new RoomHub(spawn(RoomHub(), "room-hub"))
-    private val messages = new Messages(store, rooms, hub.posted)
+    private val accounts = new Accounts(store, random)
+    private val accountPresence = new Presence(store, database)
+    private val hub = new RoomHub(spawn(RoomHub(PresenceGrace, accountPresence), "room-hub"))
+    private val messages = new Messages(store, rooms, message => hub.posted(message, membersOf(message.roomId)))
+
+    // Messages and files reach every member's sockets. The callers already run on the database
+    // dispatcher, after their write committed, so this read blocks nothing else.
+    private def membersOf(roomId: RoomId): Vector[AccountId] =
+      store.read(sql => rooms.memberIds(sql, roomId))
     private val disk = new FileDisk(FileDisk.directory(config.database))
     disk.sweepStaged()
     private val files = new Files(store, rooms, disk)
-    private val deletions = new Deletions(store, rooms, files)
+    private val deletions = new Deletions(store, rooms, files, hub.deleted)
     private val limiter = new SignInLimiter(SignInLimiter.Defaults)
     private val rateLimits = new RateLimits
     private val roster = new CallRoster
@@ -179,19 +202,31 @@ object App:
     private def apiRoutes: Route =
       concat(
         healthRoute,
-        new AccountRoutes(new Accounts(store, random), sessions, api, limiter, guards.clientAddress).route,
-        new ContactRoutes(search, api, contacts, new Bookmarks(store, search), rateLimits.searches).route,
+        new AccountRoutes(accounts, sessions, api, limiter, guards.clientAddress).route,
+        new AccountSearchRoutes(api, search, rateLimits.searches).route,
+        new ProfileRoutes(api, accounts, profileNotices).route,
+        new SettingsRoutes(api, new Settings(store), rateLimits.settingsWrites, profileNotices).route,
+        new AvatarRoutes(api, new Avatars(store), disk, rateLimits.avatarUploads).route,
+        new ContactRoutes(api, contacts, new Bookmarks(store, search), accountPresence).route,
         new CallRoutes(api, calls, config.liveKit.credentials, presenceRef, system.log).route,
-        new RoomRoutes(api, rooms, roster.participants).route,
+        new RoomRoutes(api, rooms, roster.participants, hub).route,
+        new ReadMarkerRoutes(api, new ReadMarkers(store, rooms), hub).route,
         new MessageRoutes(api, messages, files, deletions, rateLimits.posts).route,
         new DeletionRoutes(api, deletions).route,
-        new FileRoutes(api, files, disk, rateLimits.uploadBytes, hub.shared).route,
+        new FileRoutes(api, files, disk, rateLimits.uploadBytes, file => hub.shared(file, membersOf(file.roomId))).route,
         new RoomSocket(
           api,
           new SocketServices(hub, rooms, calls, sessions, database, SessionCheckEvery),
           guards.webSocketOrigin,
         ).route,
       )
+
+    private object profileNotices extends ProfileNotices:
+      def settingsChanged(accountId: AccountId, version: Long): Unit =
+        hub.settingsChanged(accountId, version)
+
+      def presenceInputsChanged(accountId: AccountId): Unit =
+        hub.presenceShifted(accountPresence.refresh(accountId))
 
     private def staticRoute: Route =
       config.webDirectory match
@@ -211,6 +246,7 @@ object App:
         limiter.purge(now)
         rateLimits.purge(now)
         onDatabaseLogged("Expired session purge")(sessions.purgeExpired(now))
+        onDatabaseLogged("Tombstone purge")(MessageTables.purgeTombstones(store, now))
         onDatabaseLogged("WAL checkpoint")(store.checkpoint())
       }(using system.dispatcher)
       ()

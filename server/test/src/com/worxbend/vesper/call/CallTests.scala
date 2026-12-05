@@ -285,6 +285,23 @@ class CallTests extends munit.FunSuite:
         assert(liveKit.listRoomsCalls.get() > 0)
         assertEquals(server.callMode(pair.ada, pair.roomId), "idle")
 
+  test("a reconcile that sees a lagging participant count keeps the participants, so the last leave ends the call"):
+    withLiveKit: liveKit =>
+      val slowRing = CallTiming(ringTimeout = 30.seconds, reconcileEvery = 300.millis)
+      withPair(TestKit.callConfig(liveKitApi = liveKit.url, timing = slowRing)): (server, pair) =>
+        startCall(server, pair.ada, pair.roomId, "voice")
+        liveKit.lagParticipantCount = true
+        liveKit.occupy(pair.roomId, pair.ada.id -> "PA_ada", pair.bea.id -> "PA_bea")
+        hook(server, Webhooks.joined(pair.roomId, pair.ada.id, "PA_ada"))
+        hook(server, Webhooks.joined(pair.roomId, pair.bea.id, "PA_bea"))
+        Thread.sleep(1000) // several sweeps run while listRooms reports zero participants
+        val room = ujson.read(server.get(s"/api/rooms/${pair.roomId}", pair.ada.cookie).body())
+        assertEquals(room("call")("participants").arr.map(_.str).toVector.sorted, Vector(pair.ada.id, pair.bea.id).sorted)
+        liveKit.vacate(pair.roomId)
+        hook(server, Webhooks.left(pair.roomId, pair.ada.id, "PA_ada"))
+        hook(server, Webhooks.left(pair.roomId, pair.bea.id, "PA_bea"))
+        awaitKinds(server, pair, Vector("call_started", "call_ended"), Duration.ofSeconds(3))
+
   test("reconcile does not end a call when LiveKit is unreachable"):
     withPair(TestKit.callConfig(timing = QuickRing)): (server, pair) =>
       startCall(server, pair.ada, pair.roomId, "voice")

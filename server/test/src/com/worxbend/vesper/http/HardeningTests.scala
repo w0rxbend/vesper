@@ -69,7 +69,19 @@ class HardeningTests extends munit.FunSuite:
     TestKit.withServer: server =>
       val ada = server.register("ada")
       val big = ujson.Obj("name" -> ("x" * (70 * 1024))).render()
-      val response = server.post("/api/rooms", big, ada.cookie)
+      // The server answers from Content-Length and closes without reading the body.
+      // Sent at once, the body can arrive after that close and reset the connection
+      // before the 413 is read. With 100-continue the client waits for the answer.
+      val response = server.send(
+        server
+          .request("/api/rooms")
+          .header("cookie", "vesper_session=" + ada.cookie)
+          .header("content-type", "application/json")
+          .header("origin", TestKit.AllowedOrigin)
+          .expectContinue(true)
+          .POST(HttpRequest.BodyPublishers.ofString(big))
+          .build(),
+      )
       assertEquals(response.statusCode(), 413)
 
   test("every response carries the security headers and API answers are not cached"):

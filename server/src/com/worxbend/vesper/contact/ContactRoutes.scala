@@ -11,7 +11,6 @@ import org.apache.pekko.http.scaladsl.server.Directives.concat
 import org.apache.pekko.http.scaladsl.server.Directives.delete
 import org.apache.pekko.http.scaladsl.server.Directives.entity
 import org.apache.pekko.http.scaladsl.server.Directives.get
-import org.apache.pekko.http.scaladsl.server.Directives.parameterMap
 import org.apache.pekko.http.scaladsl.server.Directives.path
 import org.apache.pekko.http.scaladsl.server.Directives.pathEnd
 import org.apache.pekko.http.scaladsl.server.Directives.pathPrefix
@@ -23,32 +22,21 @@ import com.worxbend.vesper.account.Account
 import com.worxbend.vesper.account.AccountCard
 import com.worxbend.vesper.account.AccountId
 import com.worxbend.vesper.account.AccountRefusal
-import com.worxbend.vesper.account.AccountSearch
 import com.worxbend.vesper.account.JsonBody
 import com.worxbend.vesper.http.ApiSupport
-import com.worxbend.vesper.http.RateLimits
-import com.worxbend.vesper.http.TokenBucket
+import com.worxbend.vesper.presence.Presence
+import com.worxbend.vesper.presence.ShownStatus
 import upickle.default.ReadWriter
 import upickle.default.write
 
-final class ContactRoutes(
-  accountSearch: AccountSearch,
-  api: ApiSupport,
-  contacts: Contacts,
-  bookmarks: Bookmarks,
-  searchBudget: TokenBucket,
-):
+/**
+ * Contact requests, contacts and bookmarks. Presence and status text are shown
+ * for contacts only; an account bookmark on a non-contact shows it offline.
+ */
+final class ContactRoutes(api: ApiSupport, contacts: Contacts, bookmarks: Bookmarks, presence: Presence):
   def route: Route =
     pathPrefix("api"):
-      concat(searchRoute, requestRoutes, contactRoute, bookmarkRoutes)
-
-  private def searchRoute: Route =
-    path("accounts"):
-      get:
-        api.withSession: account =>
-          parameterMap: params =>
-            if !searchBudget.tryTake(account.id.text, 1L, System.currentTimeMillis()) then complete(RateLimits.limited)
-            else api.completeOnDatabase(searchResponse(params.getOrElse("q", "")))
+      concat(requestRoutes, contactRoute, bookmarkRoutes)
 
   private def requestRoutes: Route =
     pathPrefix("contact-requests"):
@@ -119,11 +107,8 @@ final class ContactRoutes(
         api.withSession: account =>
           api.completeOnDatabase(removedBookmark(account.id, bookmarkId.toString))
 
-  private def searchResponse(rawQuery: String): HttpResponse =
-    ok(searchBody(accountSearch.search(rawQuery)))
-
   private def contactList(accountId: AccountId): HttpResponse =
-    ok(write(contacts.cards(accountId).map(cardJson)))
+    ok(ujson.Arr.from(contacts.cards(accountId).map(contactNode)).render())
 
   private def requestList(accountId: AccountId): HttpResponse =
     ok(write(contacts.requests(accountId).map(listedRequestJson)))
@@ -131,8 +116,19 @@ final class ContactRoutes(
   private def bookmarkList(ownerId: AccountId): HttpResponse =
     ok(ujson.write(bookmarkValues(bookmarks.listed(ownerId))))
 
-  private def cardJson(card: AccountCard): SearchHitJson =
-    SearchHitJson(card.id.text, card.handle, card.displayName)
+  private def contactNode(person: ContactCard): ujson.Obj =
+    val node = personNode(person.card)
+    node("presence") = ShownStatus.text(presence.shownStatus(person.card.id, person.setting))
+    node("statusText") = person.statusText
+    node
+
+  private def personNode(card: AccountCard): ujson.Obj =
+    ujson.Obj(
+      "id" -> card.id.text,
+      "handle" -> card.handle,
+      "displayName" -> card.displayName,
+      "avatarUrl" -> AccountCard.avatarJson(card),
+    )
 
   private def listedRequestJson(row: ListedRequest): ListedRequestJson =
     ListedRequestJson(
@@ -149,15 +145,22 @@ final class ContactRoutes(
 
   private def bookmarkValue(row: ListedBookmark): ujson.Obj =
     row match
-      case ListedBookmark.OnAccount(id, card) => accountPin(id, card)
+      case pin: ListedBookmark.OnAccount => accountPin(pin)
       case ListedBookmark.OnRoom(id, roomId, name) => roomPin(id, roomId, name)
 
-  private def accountPin(id: String, card: AccountCard): ujson.Obj =
+  private def accountPin(pin: ListedBookmark.OnAccount): ujson.Obj =
+    val card = pin.person.card
+    val shown = if pin.isContact then presence.shownStatus(card.id, pin.person.setting) else ShownStatus.Offline
     ujson.Obj(
-      "id" -> id,
+      "id" -> pin.id,
       "accountId" -> card.id.text,
       "handle" -> card.handle,
       "displayName" -> card.displayName,
+      "avatarUrl" -> AccountCard.avatarJson(card),
+      "presence" -> ShownStatus.text(shown),
+      "statusText" -> (if pin.isContact then ujson.Str(pin.person.statusText) else ujson.Null),
+      "isContact" -> pin.isContact,
+      "directRoomId" -> pin.directRoomId.fold[ujson.Value](ujson.Null)(ujson.Str(_)),
     )
 
   private def roomPin(id: String, roomId: String, name: Option[String]): ujson.Obj =
@@ -272,9 +275,6 @@ final class ContactRoutes(
   private def noContent: HttpResponse =
     HttpResponse(StatusCodes.NoContent)
 
-  private def searchBody(hits: Vector[AccountCard]): String =
-    write(hits.map(hit => SearchHitJson(hit.id.text, hit.handle, hit.displayName)))
-
   private def requestBody(request: ContactRequest): String =
     write(requestJson(request, statusText(request.status)))
 
@@ -304,7 +304,6 @@ final class ContactRoutes(
     case OnAccount(accountId: AccountId)
     case OnRoom(roomId: String)
 
-  private final case class SearchHitJson(id: String, handle: String, displayName: String) derives ReadWriter
   private final case class ContactRequestJson(id: String, fromId: String, toId: String, status: String)
     derives ReadWriter
   private final case class AccountBookmarkJson(id: String, accountId: String) derives ReadWriter
