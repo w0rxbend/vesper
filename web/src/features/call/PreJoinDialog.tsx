@@ -6,10 +6,10 @@ import { cx } from "../../ui/cx.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ErrorNote } from "../../ui/Notice.tsx";
-import { AUDIO_CAPTURE } from "./callEngine.ts";
 import { useCall } from "./CallProvider.tsx";
 import type { DeviceChoices } from "./callState.ts";
-import { deviceErrorMessage, deviceLabel, readDevicePreference, useDeviceList, type DeviceKind } from "./devices.ts";
+import { useSettings } from "../../app/settings.ts";
+import { audioCapture, deviceErrorMessage, deviceLabel, readDevicePreference, useDeviceList, type DeviceKind } from "./devices.ts";
 
 /** The device check before a call. Nothing is captured until the person presses a toggle. */
 export function PreJoinDialog() {
@@ -35,8 +35,9 @@ function PreJoinBody() {
   const preference = useState(readDevicePreference)[0];
   const [micId, setMicId] = useState(preference.micId);
   const [cameraId, setCameraId] = useState(preference.cameraId);
-  const microphone = usePreviewTrack("audioinput", micId);
-  const camera = usePreviewTrack("videoinput", cameraId);
+  const capture = audioCapture(useSettings().calls);
+  const microphone = usePreviewTrack("audioinput", micId, capture);
+  const camera = usePreviewTrack("videoinput", cameraId, capture);
   if (state === null) return null;
   const video = state.mode === "video";
   const fetching = state.phase === "fetching";
@@ -141,7 +142,7 @@ function DeviceRow({ kind, label, on, busy, onToggle, deviceId, onDevice, refres
             id={selectId}
             value={deviceId}
             onChange={(event) => onDevice(event.target.value)}
-            className="h-10 w-full min-w-0 cursor-pointer rounded-chip border border-line-strong bg-panel px-2.5 text-sm text-fg"
+            className="h-10 w-full min-w-0 cursor-pointer rounded-chip border border-field-border bg-panel px-2.5 text-sm text-fg"
           >
             <option value="">System default</option>
             {devices.map((device, index) => (
@@ -220,9 +221,11 @@ type PreviewTrack<T> = {
   readonly stop: () => void;
 };
 
-function usePreviewTrack(kind: "audioinput", deviceId: string): PreviewTrack<LocalAudioTrack>;
-function usePreviewTrack(kind: "videoinput", deviceId: string): PreviewTrack<LocalVideoTrack>;
-function usePreviewTrack(kind: "audioinput" | "videoinput", deviceId: string): PreviewTrack<LocalAudioTrack | LocalVideoTrack> {
+type Capture = ReturnType<typeof audioCapture>;
+
+function usePreviewTrack(kind: "audioinput", deviceId: string, capture: Capture): PreviewTrack<LocalAudioTrack>;
+function usePreviewTrack(kind: "videoinput", deviceId: string, capture: Capture): PreviewTrack<LocalVideoTrack>;
+function usePreviewTrack(kind: "audioinput" | "videoinput", deviceId: string, capture: Capture): PreviewTrack<LocalAudioTrack | LocalVideoTrack> {
   const [track, setTrack] = useState<LocalAudioTrack | LocalVideoTrack | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -264,7 +267,7 @@ function usePreviewTrack(kind: "audioinput" | "videoinput", deviceId: string): P
     try {
       const created =
         kind === "audioinput"
-          ? await createLocalAudioTrack({ ...AUDIO_CAPTURE, ...device })
+          ? await createLocalAudioTrack({ ...capture, ...device })
           : await createLocalVideoTrack({ ...device, resolution: VideoPresets.h720.resolution });
       if (started !== generation.current) {
         created.stop();

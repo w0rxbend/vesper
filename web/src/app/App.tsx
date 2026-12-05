@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { createBrowserRouter, Link, Navigate, RouterProvider, useLocation } from "react-router";
 import { SignInPage } from "../features/auth/SignInPage.tsx";
@@ -7,13 +7,14 @@ import { safeNext } from "../lib/redirect.ts";
 import { Button } from "../ui/Button.tsx";
 import { Logo } from "../ui/Logo.tsx";
 import { createQueryClient } from "./queryClient.ts";
-import { useAccountQuery } from "./session.tsx";
+import { useAccountQuery, useCachedAccountQuery, useForgetLastSession } from "./session.tsx";
 
 // Sign-in loads without LiveKit: the signed-in shell (which owns the call) and its pages are separate chunks.
-const SignedInShell = lazy(() => import("./SignedInShell.tsx"));
 const HomePage = lazy(() => import("../features/home/HomePage.tsx"));
 const RoomPage = lazy(() => import("../features/room/RoomPage.tsx"));
 const PeoplePage = lazy(() => import("../features/people/PeoplePage.tsx"));
+const RoomsPage = lazy(() => import("../features/rooms/RoomsPage.tsx"));
+const SettingsPage = lazy(() => import("../features/settings/SettingsPage.tsx"));
 
 const router = createBrowserRouter([
   { path: "/signin", element: <SignedOutOnly /> },
@@ -24,6 +25,8 @@ const router = createBrowserRouter([
       { index: true, element: <Lazy><HomePage /></Lazy> },
       { path: "rooms/:roomId", element: <Lazy><RoomPage /></Lazy> },
       { path: "people", element: <Lazy><PeoplePage /></Lazy> },
+      { path: "rooms", element: <Lazy><RoomsPage /></Lazy> },
+      { path: "settings/:section?", element: <Lazy><SettingsPage /></Lazy> },
       { path: "*", element: <NotFound /> },
     ],
   },
@@ -38,24 +41,51 @@ export function App() {
   );
 }
 
+/**
+ * A warm start opens the shell with the account cached in IndexedDB while the server check runs;
+ * a 401 from that check then redirects to sign-in (and deletes the cached data, see session.tsx).
+ */
 function SignedInOnly() {
   const account = useAccountQuery();
+  const cached = useCachedAccountQuery();
+  const shell = useSignedInShell();
   const location = useLocation();
-  if (account.isPending) return <Splash message="Checking your session…" />;
-  if (account.isError) return <Splash message={messageOf(account.error)} onRetry={() => void account.refetch()} />;
   if (account.data === null) {
     const next = `${location.pathname}${location.search}`;
     return <Navigate to={next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`} replace />;
   }
-  return (
-    <Suspense fallback={<Splash message="Opening Vesper…" />}>
-      <SignedInShell account={account.data} />
-    </Suspense>
-  );
+  const current = account.data ?? cached.data ?? null;
+  if (current === null) {
+    if (account.isError && !cached.isPending) return <Splash message={messageOf(account.error)} onRetry={() => void account.refetch()} />;
+    return <Splash message="Checking your session…" />;
+  }
+  if (shell.isError) return <Splash message={messageOf(shell.error)} onRetry={() => void shell.refetch()} />;
+  if (shell.data === undefined) return <Splash message="Opening Vesper…" />;
+  const { Shell } = shell.data;
+  return <Shell key={current.id} account={current} />;
 }
+
+/**
+ * The signed-in shell chunk, loaded as soon as a signed-in route mounts so it downloads alongside
+ * the session check. This is a query rather than lazy() + Suspense on purpose: once a Suspense
+ * fallback has shown, React holds the real content back for about 300 ms, which alone would spend
+ * the warm-start budget.
+ */
+function useSignedInShell() {
+  return useQuery({
+    queryKey: SHELL_CHUNK_KEY,
+    queryFn: async () => ({ Shell: (await import("./SignedInShell.tsx")).default }),
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+  });
+}
+
+const SHELL_CHUNK_KEY = ["chunk", "signed-in-shell"] as const;
 
 function SignedOutOnly() {
   const account = useAccountQuery();
+  useForgetLastSession(account.data === null);
   if (account.isPending) return <Splash message="Checking your session…" />;
   if (account.data !== null && account.data !== undefined) return <Navigate to={safeNext(window.location.search)} replace />;
   return <SignInPage />;

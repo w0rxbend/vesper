@@ -6,9 +6,10 @@ import { useRoomSocket, useSocketFrames } from "../../app/socket.tsx";
 import { api, queryKeys } from "../../lib/api/client.ts";
 import type { ServerFrame } from "../../lib/socket/frames.ts";
 import { initialRingState, ringReducer, type Ring } from "../../lib/ring/ringReducer.ts";
-import { Avatar } from "../../ui/Avatar.tsx";
+import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { useCall } from "../call/CallProvider.tsx";
+import { useSettings } from "../../app/settings.ts";
 import { playRingTone } from "./ringTone.ts";
 
 const RING_REPEAT_MS = 4_000;
@@ -45,16 +46,18 @@ export function RingCenter() {
   }, [activeRoom, pendingRoom]);
 
   const ringing = state.rings.length > 0;
+  const sounds = useSettings().notifications.sounds;
   useEffect(() => {
     if (!ringing) return;
+    const expiry = window.setInterval(() => dispatch({ type: "expire", now: Date.now() }), EXPIRE_CHECK_MS);
+    return () => window.clearInterval(expiry);
+  }, [ringing]);
+  useEffect(() => {
+    if (!ringing || !sounds) return;
     playRingTone();
     const tone = window.setInterval(playRingTone, RING_REPEAT_MS);
-    const expiry = window.setInterval(() => dispatch({ type: "expire", now: Date.now() }), EXPIRE_CHECK_MS);
-    return () => {
-      window.clearInterval(tone);
-      window.clearInterval(expiry);
-    };
-  }, [ringing]);
+    return () => window.clearInterval(tone);
+  }, [ringing, sounds]);
 
   const join = (ring: Ring, roomName: string) => {
     dispatch({ type: "answered", roomId: ring.roomId });
@@ -109,12 +112,12 @@ function RingToast({ ring, onJoin, onDecline }: RingViewProps) {
     <div
       role="group"
       aria-labelledby={headingId}
-      className="pointer-events-auto flex animate-rise flex-col gap-3 rounded-card border border-accent/45 bg-[linear-gradient(110deg,rgb(124_92_255/0.3),rgb(255_77_109/0.2))] bg-panel/95 p-4 shadow-[var(--shadow-dock)] backdrop-blur-xl"
+      className="pointer-events-auto flex animate-rise flex-col gap-3 rounded-card border border-accent/45 bg-panel/95 bg-linear-110 from-accent/30 to-coral/20 p-4 shadow-[var(--shadow-dock)] backdrop-blur-xl"
     >
       <div className="flex items-center gap-3">
         <span className="relative grid size-11 place-items-center">
           <span aria-hidden="true" className="absolute inset-0 rounded-full border-2 border-accent motion-safe:animate-ring-wave" />
-          <Avatar id={ring.authorId} name={caller} size={40} />
+          <PersonAvatar id={ring.authorId} name={caller} size={40} />
         </span>
         <div className="min-w-0 flex-1">
           <h2 id={headingId} className="m-0 truncate font-sans text-[15px] font-semibold">
@@ -130,7 +133,7 @@ function RingToast({ ring, onJoin, onDecline }: RingViewProps) {
         <button
           type="button"
           onClick={() => onDecline(ring)}
-          className="flex h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-chip bg-coral text-sm font-semibold text-on-coral hover:bg-[#ff6682]"
+          className="flex h-10 flex-1 cursor-pointer items-center justify-center gap-2 rounded-chip bg-coral text-sm font-semibold text-on-coral hover:brightness-110"
         >
           <Icon name="leave" size={17} />
           Decline
@@ -166,7 +169,7 @@ function RingSheet({ ring, onJoin, onDecline }: RingViewProps) {
       <div className="relative my-10 grid size-[168px] place-items-center">
         <span aria-hidden="true" className="absolute inset-0 rounded-full border-2 border-accent motion-safe:animate-ring-wave" />
         <span aria-hidden="true" className="absolute inset-0 rounded-full border-2 border-[#ff5a7a] motion-safe:animate-ring-wave [animation-delay:.8s]" />
-        <Avatar id={ring.authorId} name={caller} size={150} />
+        <PersonAvatar id={ring.authorId} name={caller} size={150} showPresence={false} />
       </div>
       <p className="m-0 max-w-[28ch] text-center text-[15px] leading-normal text-fg-soft">
         {caller} started a {kind} call. Your microphone stays off until you join.

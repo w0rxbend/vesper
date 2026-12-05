@@ -1,6 +1,6 @@
 import { useLocalParticipant, useMediaDeviceSelect, useRoomContext } from "@livekit/components-react";
 import { Track, type LocalAudioTrack } from "livekit-client";
-import { useId } from "react";
+import { useCallback, useId } from "react";
 import type { LiveMode } from "../../lib/api/schemas.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { useCall } from "./CallProvider.tsx";
@@ -35,12 +35,14 @@ export function DeviceSettingsDialog({ open, mode, onClose }: SettingsProps) {
 }
 
 function DeviceSelect({ kind, label }: { readonly kind: DeviceKind; readonly label: string }) {
-  const call = useCall();
-  const { devices, activeDeviceId, setActiveMediaDevice } = useMediaDeviceSelect({
-    kind,
-    room: useRoomContext(),
-    onError: (error) => call.reportDeviceError(error, kind === "videoinput" ? "videoinput" : "audioinput"),
-  });
+  const { reportDeviceError } = useCall();
+  // LiveKit rebuilds the device list, and empties it, whenever onError changes identity. An
+  // inline handler did that on every render, so the list never filled during a call.
+  const onError = useCallback(
+    (error: Error) => reportDeviceError(error, kind === "videoinput" ? "videoinput" : "audioinput"),
+    [reportDeviceError, kind],
+  );
+  const { devices, activeDeviceId, setActiveMediaDevice } = useMediaDeviceSelect({ kind, room: useRoomContext(), onError });
   const selectId = useId();
   const choose = (deviceId: string) => {
     void setActiveMediaDevice(deviceId).then(() => remember(kind, deviceId));
@@ -54,7 +56,7 @@ function DeviceSelect({ kind, label }: { readonly kind: DeviceKind; readonly lab
         id={selectId}
         value={activeDeviceId}
         onChange={(event) => choose(event.target.value)}
-        className="h-11 w-full min-w-0 cursor-pointer rounded-control border border-line-strong bg-panel px-3 text-sm text-fg"
+        className="h-11 w-full min-w-0 cursor-pointer rounded-control border border-field-border bg-panel px-3 text-sm text-fg"
       >
         {devices.length === 0 ? <option value="">No {label.toLowerCase()} found</option> : null}
         {devices.map((device, index) => (
@@ -71,4 +73,5 @@ function remember(kind: DeviceKind, deviceId: string): void {
   const current = readDevicePreference();
   if (kind === "audioinput") saveDevicePreference({ ...current, micId: deviceId });
   if (kind === "videoinput") saveDevicePreference({ ...current, cameraId: deviceId });
+  if (kind === "audiooutput") saveDevicePreference({ ...current, speakerId: deviceId });
 }

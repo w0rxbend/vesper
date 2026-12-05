@@ -61,7 +61,7 @@ export function Menu({ label, items, align = "end", className }: MenuProps) {
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="grid size-8 cursor-pointer place-items-center rounded-[10px] border border-line bg-panel/90 text-fg-soft hover:bg-wash-hover hover:text-white"
+        className="grid size-8 cursor-pointer place-items-center rounded-[10px] border border-line bg-panel/90 text-fg-soft hover:bg-wash-hover hover:text-fg"
       >
         <Icon name="more" size={16} />
       </button>

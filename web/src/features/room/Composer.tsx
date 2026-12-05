@@ -113,7 +113,7 @@ export function Composer({ roomName, onSend, dropped, onDroppedTaken, uploadErro
   return (
     <form
       onSubmit={submit}
-      className="mx-3 mb-3 flex flex-col gap-2 rounded-[18px] border border-white/8 bg-white/5 p-2.5 focus-within:border-accent/60 md:mx-4 md:mb-4"
+      className="mx-3 mb-3 flex flex-col gap-2 rounded-[18px] border border-field-border bg-wash p-2.5 focus-within:border-accent/60 md:mx-4 md:mb-4"
     >
       {attachments.length === 0 ? null : (
         <ul aria-label="Files to send" className="m-0 flex list-none gap-2 overflow-x-auto p-0 pb-1 scroll-quiet">
@@ -134,7 +134,7 @@ export function Composer({ roomName, onSend, dropped, onDroppedTaken, uploadErro
                 type="button"
                 aria-label={`Remove ${attachment.file.name}`}
                 onClick={() => remove(attachment.id)}
-                className="absolute top-1 right-1 grid size-6 cursor-pointer place-items-center rounded-full text-muted hover:bg-wash-hover hover:text-white"
+                className="absolute top-1 right-1 grid size-6 cursor-pointer place-items-center rounded-full text-muted hover:bg-wash-hover hover:text-fg"
               >
                 <Icon name="close" size={14} />
               </button>
@@ -178,7 +178,7 @@ export function Composer({ roomName, onSend, dropped, onDroppedTaken, uploadErro
           aria-label="Attach files"
           title="Attach files"
           onClick={() => fileRef.current?.click()}
-          className="grid size-9 cursor-pointer place-items-center rounded-chip border border-line bg-wash text-fg-soft hover:bg-wash-hover hover:text-white"
+          className="grid size-9 cursor-pointer place-items-center rounded-chip border border-line bg-wash text-fg-soft hover:bg-wash-hover hover:text-fg"
         >
           <Icon name="attach" size={18} />
         </button>
@@ -191,8 +191,8 @@ export function Composer({ roomName, onSend, dropped, onDroppedTaken, uploadErro
           title="Send"
           disabled={!canSend}
           className={cx(
-            "ms-auto grid size-10 cursor-pointer place-items-center rounded-[13px] text-white transition-colors",
-            canSend ? "bg-accent-strong hover:bg-[#7556ff]" : "cursor-not-allowed bg-wash-strong text-faint",
+            "ms-auto grid size-10 cursor-pointer place-items-center rounded-[13px] transition-colors",
+            canSend ? "bg-accent-strong text-on-accent hover:brightness-110" : "cursor-not-allowed bg-wash-strong text-faint",
           )}
         >
           <Icon name="send" size={18} />

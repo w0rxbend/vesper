@@ -5,12 +5,15 @@ import { apiErrorSchema } from "./schemas.ts";
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  /** The parsed error body, for the few callers that read more than the code (a 409 carries the current copy). */
+  readonly details: unknown;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: unknown = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -27,12 +30,14 @@ const FALLBACK_MESSAGES: Record<number, string> = {
   503: "That service is not available right now.",
 };
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 type RequestOptions = {
   readonly method?: Method;
   readonly json?: unknown;
   readonly form?: FormData;
+  /** A raw body, sent with its own content type (an avatar image). */
+  readonly blob?: Blob;
   readonly signal?: AbortSignal | undefined;
 };
 
@@ -68,6 +73,9 @@ async function send(path: string, options: RequestOptions): Promise<Response> {
     init.body = JSON.stringify(options.json);
   } else if (options.form !== undefined) {
     init.body = options.form;
+  } else if (options.blob !== undefined) {
+    init.headers = { accept: "application/json", "content-type": options.blob.type || "application/octet-stream" };
+    init.body = options.blob;
   }
   try {
     return await fetch(path, init);
@@ -91,12 +99,26 @@ async function readBody(response: Response): Promise<unknown> {
 function failureFrom(status: number, body: unknown): ApiError {
   const parsed = apiErrorSchema.safeParse(body);
   const fallback = FALLBACK_MESSAGES[status] ?? "Something went wrong on the server. Try again.";
-  if (!parsed.success) return new ApiError(status, `http_${status}`, fallback);
-  return new ApiError(status, parsed.data.error, parsed.data.message ?? fallback);
+  if (!parsed.success) return new ApiError(status, `http_${status}`, fallback, body);
+  return new ApiError(status, parsed.data.error, parsed.data.message ?? fallback, body);
 }
 
 export function isUnauthenticated(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+/**
+ * Worth trying again later with the same request: the network failed, the server was busy or
+ * down, or it asked to slow down. Other 4xx answers will not change on a retry.
+ */
+export function isTransient(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.code === NETWORK_ERROR || error.status === 0 || error.status === 429 || error.status >= 500;
+}
+
+/** The server does not know the route yet (an older server); the feature quietly stays off. */
+export function isUnsupported(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.status === 405);
 }
 
 export function messageOf(error: unknown): string {

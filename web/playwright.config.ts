@@ -1,11 +1,16 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// End-to-end tests drive the real stack: the Vite dev server on 5173, the Vesper server on 8080,
-// and LiveKit on 7880. Start all three first (see the header of web/e2e/call.spec.ts); this config starts none.
-// The dev server is required because the tests read the LiveKit room that the app exposes on
-// window only in development builds.
+// End-to-end tests drive the real stack: the web app on 5173, the Vesper server on 8080, and
+// LiveKit on 7880. Start all three first (see the header of web/e2e/call.spec.ts); this config starts none.
+//
+// Two projects, because they need different web servers on 5173:
+//   dev      every spec but offline.spec.ts, against the Vite dev server (npm run e2e). The call
+//            specs read the LiveKit room that the app exposes on window only in development builds.
+//   preview  offline.spec.ts, against a production build served by vite preview (npm run e2e:offline),
+//            because only a production build registers the service worker.
 export default defineConfig({
   testDir: "e2e",
+  globalSetup: "./e2e/global-setup.ts",
   timeout: 120_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,
@@ -21,8 +26,16 @@ export default defineConfig({
     permissions: ["microphone", "camera"],
     launchOptions: {
       // Fake devices give a steady tone and a test pattern, and auto-accept the permission prompt.
-      args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+      // The fake UI also answers getDisplayMedia with the whole (fake) screen, for screen share.
+      args: [
+        "--use-fake-ui-for-media-stream",
+        "--use-fake-device-for-media-stream",
+        "--auto-select-desktop-capture-source=Entire screen",
+      ],
     },
   },
-  projects: [{ name: "chromium", use: { browserName: "chromium" } }],
+  projects: [
+    { name: "dev", use: { browserName: "chromium" }, testIgnore: /offline\.spec\.ts$/ },
+    { name: "preview", use: { browserName: "chromium" }, testMatch: /offline\.spec\.ts$/ },
+  ],
 });

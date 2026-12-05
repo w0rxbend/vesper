@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { request } from "./http.ts";
 import {
   accountSchema,
@@ -12,17 +11,26 @@ import {
   inviteListSchema,
   inviteSchema,
   messageFileSchema,
-  messagePageSchema,
   messageSchema,
+  messageWindowSchema,
   roomListSchema,
   roomSchema,
   searchHitsSchema,
+  type AccountStatus,
+  type Message,
   type LiveMode,
 } from "./schemas.ts";
+import { savedSettingsSchema, versionedSettingsSchema, type Settings } from "../settings/schema.ts";
 
 // One function per server endpoint. Ids are encoded into paths; bodies are JSON.
 
 const segment = encodeURIComponent;
+
+export type MessageCursor = Readonly<{ before: string } | { after: string } | Record<string, never>>;
+
+export type ProfileChange = Readonly<
+  Partial<{ displayName: string; statusText: string; status: AccountStatus; accent: string }>
+>;
 
 export type Registration = {
   readonly email: string;
@@ -76,12 +84,30 @@ export const api = {
     request(`/api/invites/${segment(inviteId)}/accept`, inviteSchema, { method: "POST" }),
   revokeInvite: (inviteId: string) =>
     request(`/api/invites/${segment(inviteId)}/revoke`, inviteSchema, { method: "POST" }),
+  declineInvite: (inviteId: string) =>
+    request(`/api/invites/${segment(inviteId)}/decline`, emptySchema, { method: "POST" }),
 
-  /** One page of the log, newest first, older than `before` when given. */
-  messages: (roomId: string, before: string | null, signal?: AbortSignal) => {
-    const query = before === null ? "" : `?before=${segment(before)}`;
-    return request(`/api/rooms/${segment(roomId)}/messages${query}`, messagePageSchema, { signal });
+  updateProfile: (change: ProfileChange) => request("/api/account", emptySchema, { method: "PATCH", json: change }),
+  /** The image is sent raw with its own content type; the server sniffs it and allows png, jpeg, or webp up to 2 MB. */
+  uploadAvatar: (image: Blob) => request("/api/account/avatar", emptySchema, { method: "PUT", blob: image }),
+  deleteAvatar: () => request("/api/account/avatar", emptySchema, { method: "DELETE" }),
+  settings: (signal?: AbortSignal) => request("/api/account/settings", versionedSettingsSchema, { signal }),
+  /** Throws ApiError 409 "conflict" with the current copy in `details` when `version` is stale. */
+  saveSettings: (version: number, settings: Settings) =>
+    request("/api/account/settings", savedSettingsSchema, { method: "PUT", json: { version, settings } }),
+
+  /**
+   * One window of the log. With no cursor: the newest page, newest first. With `before`: the page
+   * older than that message, newest first. With `after`: up to 200 newer messages, oldest first,
+   * with `hasMore` and the ids deleted since (delta sync).
+   */
+  messages: (roomId: string, cursor: MessageCursor, signal?: AbortSignal) => {
+    const query = "before" in cursor ? `?before=${segment(cursor.before)}` : "after" in cursor ? `?after=${segment(cursor.after)}` : "";
+    return request(`/api/rooms/${segment(roomId)}/messages${query}`, messageWindowSchema, { signal });
   },
+  /** Moves the read marker forward to `messageId`; the server ignores an older one. */
+  markRead: (roomId: string, messageId: string) =>
+    request(`/api/rooms/${segment(roomId)}/read`, emptySchema, { method: "POST", json: { messageId } }),
   postMessage: (roomId: string, body: string, clientMessageId: string) =>
     request(`/api/rooms/${segment(roomId)}/messages`, messageSchema, {
       method: "POST",
@@ -116,6 +142,7 @@ export const api = {
 
 export const queryKeys = {
   account: ["account"] as const,
+  cachedAccount: ["cached-account"] as const,
   rooms: ["rooms"] as const,
   room: (roomId: string) => ["room", roomId] as const,
   messages: (roomId: string) => ["messages", roomId] as const,
@@ -123,7 +150,9 @@ export const queryKeys = {
   contactRequests: ["contact-requests"] as const,
   bookmarks: ["bookmarks"] as const,
   invites: ["invites"] as const,
+  settings: ["settings"] as const,
   search: (query: string) => ["search", query] as const,
 };
 
-export type MessagePage = z.infer<typeof messagePageSchema>;
+/** One page of a loaded log, newest first, as the room log query holds it. */
+export type MessagePage = readonly Message[];

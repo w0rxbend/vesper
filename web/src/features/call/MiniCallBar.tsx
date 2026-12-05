@@ -3,7 +3,8 @@ import { Track, type Room } from "livekit-client";
 import { Link, useMatch } from "react-router";
 import { cx } from "../../ui/cx.ts";
 import { Icon } from "../../ui/Icon.tsx";
-import { AUDIO_CAPTURE } from "./callEngine.ts";
+import { useSettings } from "../../app/settings.ts";
+import { audioCapture } from "./devices.ts";
 import { useCall } from "./CallProvider.tsx";
 import { AudioUnlock } from "./CallStatus.tsx";
 import { useCallClock } from "./useCallClock.ts";
@@ -50,9 +51,10 @@ function LiveLine({ connectedAt, mode }: { readonly connectedAt: number | null; 
 
 function MicButton() {
   const call = useCall();
+  const calls = useSettings().calls;
   const mic = useTrackToggle({
     source: Track.Source.Microphone,
-    captureOptions: AUDIO_CAPTURE,
+    captureOptions: audioCapture(calls),
     onDeviceError: (error) => call.reportDeviceError(error, "audioinput"),
   });
   return (

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { callModeSchema, liveKitUrlSchema, liveModeSchema, messageSchema } from "../api/schemas.ts";
+import { callModeSchema, liveKitUrlSchema, liveModeSchema, messageSchema, presenceSchema } from "../api/schemas.ts";
 
 const id = z.guid();
 
@@ -44,6 +44,21 @@ const errorFrame = z.object({
   closeCode: z.number().int().optional(),
 });
 
+/** The read marker moved, on any of this account's tabs or devices. */
+const readFrame = z.object({ type: z.literal("read"), roomId: id, messageId: id });
+const messageDeletedFrame = z.object({ type: z.literal("messageDeleted"), roomId: id, messageId: id });
+const inviteFrame = z.object({
+  type: z.literal("invite"),
+  inviteId: id,
+  roomId: id,
+  roomName: z.string().max(120),
+  inviterId: id,
+});
+const inviteDeclinedFrame = z.object({ type: z.literal("inviteDeclined"), inviteId: id, roomId: id });
+/** Settings changed elsewhere; the client refetches them. */
+const settingsFrame = z.object({ type: z.literal("settings"), version: z.number().int().nonnegative() });
+const presenceFrame = z.object({ type: z.literal("presence"), accountId: id, status: presenceSchema });
+
 export const serverFrameSchema = z.discriminatedUnion("type", [
   rosterFrame,
   messageFrame,
@@ -54,6 +69,12 @@ export const serverFrameSchema = z.discriminatedUnion("type", [
   tokenFrame,
   pongFrame,
   errorFrame,
+  readFrame,
+  messageDeletedFrame,
+  inviteFrame,
+  inviteDeclinedFrame,
+  settingsFrame,
+  presenceFrame,
 ]);
 export type ServerFrame = z.infer<typeof serverFrameSchema>;
 

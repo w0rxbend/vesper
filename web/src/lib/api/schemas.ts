@@ -31,16 +31,49 @@ function listOf<T extends z.ZodType>(key: string, row: T) {
   );
 }
 
+/*
+  Round 2 fields (avatars, presence, status, unread counts) are optional and fall back to a neutral
+  value when absent or unreadable, so the client keeps working against a server that has not
+  shipped them yet. A bad optional field never fails the whole payload.
+*/
+
+/** Avatars are served only by this origin under /api/avatars/; any other URL is dropped. */
+const avatarUrl = z
+  .string()
+  .max(300)
+  .regex(/^\/api\/avatars\/[0-9a-fA-F-]{36}(\?v=[A-Za-z0-9_-]{1,80})?$/)
+  .nullish()
+  .transform((url) => url ?? null)
+  .catch(null);
+
+export const presenceSchema = z.enum(["online", "idle", "dnd", "offline"]);
+export type Presence = z.infer<typeof presenceSchema>;
+const presence = presenceSchema.nullish().transform((value) => value ?? null).catch(null);
+const statusText = z.string().max(80).nullish().transform((text) => text ?? null).catch(null);
+
+export const accountStatusSchema = z.enum(["online", "idle", "dnd", "invisible"]);
+export type AccountStatus = z.infer<typeof accountStatusSchema>;
+/** The fixed accent palette the server accepts. */
+export const ACCENTS = ["#7c5cff", "#ff4d6d", "#34d399", "#ffb04a", "#38bdf8", "#f472b6", "#a3e635", "#e2e8f0"] as const;
+
 export const accountSchema = z.object({
   id,
   email: z.string().min(3).max(254),
   handle,
   displayName,
+  avatarUrl,
+  status: accountStatusSchema.nullish().transform((value) => value ?? "online").catch("online"),
+  statusText,
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullish().transform((value) => value ?? null).catch(null),
 });
 export type Account = z.infer<typeof accountSchema>;
 
-export const publicAccountSchema = z.object({ id, handle, displayName });
+export const publicAccountSchema = z.object({ id, handle, displayName, avatarUrl });
 export type PublicAccount = z.infer<typeof publicAccountSchema>;
+
+/** A contact card: an account plus what the server shares about its presence. */
+export const contactSchema = publicAccountSchema.extend({ presence, statusText });
+export type Contact = z.infer<typeof contactSchema>;
 
 export const apiErrorSchema = z.object({
   error: z.string().min(1).max(60),
@@ -57,7 +90,7 @@ export const contactRequestSchema = z.object({
 });
 export type ContactRequest = z.infer<typeof contactRequestSchema>;
 export const contactRequestListSchema = listOf("contactRequests", contactRequestSchema);
-export const contactListSchema = listOf("contacts", publicAccountSchema);
+export const contactListSchema = listOf("contacts", contactSchema);
 export const searchHitsSchema = listOf("accounts", publicAccountSchema);
 
 const accountBookmarkSchema = z.object({
@@ -65,6 +98,12 @@ const accountBookmarkSchema = z.object({
   accountId: id,
   handle: handle.nullish(),
   displayName: displayName.nullish(),
+  avatarUrl,
+  presence,
+  statusText,
+  isContact: z.boolean().nullish().transform((value) => value ?? null).catch(null),
+  /** The direct room with this account, null until it exists. */
+  directRoomId: id.nullish().transform((value) => value ?? null).catch(null),
 });
 const roomBookmarkSchema = z.object({
   id,
@@ -110,6 +149,21 @@ export const messageSchema = z.object({
 export type Message = z.infer<typeof messageSchema>;
 export const messagePageSchema = listOf("messages", messageSchema);
 
+/**
+ * One answer of GET /api/rooms/{id}/messages. `hasMore` and `deletedIds` come with `after`
+ * requests. `hasMore` is null when the server sent a bare page without it, which is how a server
+ * without delta sync answers; the client then treats the page as the newest page.
+ */
+export const messageWindowSchema = z.preprocess(
+  (raw) => (Array.isArray(raw) ? { messages: raw } : raw),
+  z.object({
+    messages: z.array(messageSchema).max(1000),
+    hasMore: z.boolean().nullish().transform((value) => value ?? null),
+    deletedIds: z.array(id).max(10_000).nullish().transform((ids) => ids ?? []),
+  }),
+);
+export type MessageWindow = z.infer<typeof messageWindowSchema>;
+
 export const roomCallSchema = z.object({
   mode: callModeSchema,
   participants: z.array(id),
@@ -143,6 +197,9 @@ export const roomSummarySchema = z.object({
     .nullish()
     .transform((last) => last ?? null),
   peer: publicAccountSchema.nullish().transform((peer) => peer ?? null),
+  /** Messages after the read marker not written by this account, capped at 999 by the server. */
+  unreadCount: z.number().int().min(0).max(999).nullish().transform((count) => count ?? 0).catch(0),
+  lastReadMessageId: id.nullish().transform((value) => value ?? null).catch(null),
 });
 export type RoomSummary = z.infer<typeof roomSummarySchema>;
 export const roomListSchema = listOf("rooms", roomSummarySchema);
@@ -154,10 +211,15 @@ export const inviteSchema = z.object({
   roomId: id,
   fromId: id,
   toId: id,
-  status: z.enum(["pending", "accepted", "revoked"]),
+  status: z.enum(["pending", "accepted", "revoked", "declined"]),
   handle: handle.nullish(),
   displayName: displayName.nullish(),
   roomName: z.string().max(120).nullish(),
+  inviter: z
+    .object({ id, handle, displayName })
+    .nullish()
+    .transform((inviter) => inviter ?? null)
+    .catch(null),
 });
 export type Invite = z.infer<typeof inviteSchema>;
 export const inviteListSchema = listOf("invites", inviteSchema);

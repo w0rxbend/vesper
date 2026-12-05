@@ -1,16 +1,16 @@
-import { useMutation, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { memo } from "react";
-import { api, queryKeys, type MessagePage } from "../../lib/api/client.ts";
+import { api } from "../../lib/api/client.ts";
 import { messageOf } from "../../lib/api/http.ts";
 import type { DeletionMark, Message, MessageFile, Room } from "../../lib/api/schemas.ts";
 import { fileBadge, fileHref, isPreviewable } from "../../lib/files.ts";
 import { formatBytes, formatClock } from "../../lib/format.ts";
 import { Markdown } from "../../lib/markdown/Markdown.tsx";
-import { Avatar } from "../../ui/Avatar.tsx";
+import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { cx } from "../../ui/cx.ts";
 import { Menu, type MenuItem } from "../../ui/Menu.tsx";
-import { removeMessage } from "../../app/socket.tsx";
+import { removeMessage, setDeletionMark } from "../../app/logActions.ts";
 import { attachmentCaption } from "./useRoomMessages.ts";
 
 type MessageItemProps = {
@@ -31,22 +31,27 @@ export const MessageItem = memo(function MessageItem({ message, room, selfId, gr
   const showBody = message.body.length > 0 && !(message.files.length > 0 && message.body === attachmentCaption(message.files.map((file) => file.originalName)));
 
   return (
-    <li className={cx("group relative flex items-start gap-2.5", own && "flex-row-reverse", grouped ? "mt-[-10px]" : "")}>
-      {own ? null : grouped ? <span className="w-8 shrink-0" /> : <Avatar id={message.authorId} name={author} size={32} />}
-      <div className={cx("flex min-w-0 max-w-[min(85%,36rem)] flex-col gap-1", own && "items-end")}>
+    <div className={cx("group relative flex items-start gap-2.5", own && "flex-row-reverse log-compact:flex-row")}>
+      {/* Bubbles show other people's avatars only; the compact layout shows everyone's. */}
+      <span className={cx("w-8 shrink-0 no-avatars:hidden", own && "hidden log-compact:block")}>
+        {grouped ? null : <PersonAvatar id={message.authorId} name={author} size={32} />}
+      </span>
+      <div className={cx("flex min-w-0 max-w-[min(85%,36rem)] flex-col gap-1 log-compact:max-w-full log-compact:flex-1", own && "items-end log-compact:items-start")}>
         {grouped ? (
           <span className="sr-only">{author}</span>
         ) : (
           <div className="text-xs text-muted">
-            {author}
+            <span className="log-compact:font-semibold log-compact:text-fg-soft">{author}</span>
             {time === null ? null : <span> · {time}</span>}
           </div>
         )}
         {showBody ? (
           <div
             className={cx(
-              "px-[13px] py-2.5 text-sm leading-normal break-words [overflow-wrap:anywhere]",
-              own ? "rounded-[16px_4px_16px_16px] bg-accent-strong text-white [&_a]:text-white" : "rounded-[4px_16px_16px_16px] bg-white/6",
+              "px-[13px] py-2.5 text-sm leading-normal break-words [overflow-wrap:anywhere] log-compact:rounded-none log-compact:bg-transparent log-compact:p-0 log-compact:text-fg",
+              own
+                ? "rounded-[16px_4px_16px_16px] bg-accent-strong text-on-accent [&_a]:text-on-accent log-compact:[&_a]:text-accent-soft"
+                : "rounded-[4px_16px_16px_16px] bg-wash-strong",
             )}
           >
             <Markdown source={message.body} />
@@ -58,7 +63,7 @@ export const MessageItem = memo(function MessageItem({ message, room, selfId, gr
         )}
       </div>
       <MessageActions message={message} room={room} selfId={selfId} own={own} onDelete={onDelete} />
-    </li>
+    </div>
   );
 });
 
@@ -67,16 +72,18 @@ function CallLine({ message, nameOf, selfId }: { readonly message: Message; read
   const who = message.authorId === selfId ? "You" : nameOf(message.authorId);
   const text = message.kind === "call_started" ? `${who} started a ${mode} call` : `${mode === "video" ? "Video" : "Voice"} call ended`;
   return (
-    <li className="self-center rounded-full bg-wash px-3 py-1.5 text-xs text-muted">
-      {text}
-      {message.createdAt === null ? null : ` · ${formatClock(message.createdAt)}`}
-    </li>
+    <div className="flex justify-center">
+      <span className="rounded-full bg-wash px-3 py-1.5 text-xs text-muted">
+        {text}
+        {message.createdAt === null ? null : ` · ${formatClock(message.createdAt)}`}
+      </span>
+    </div>
   );
 }
 
 function FileList({ files, own }: { readonly files: readonly MessageFile[]; readonly own: boolean }) {
   return (
-    <ul className={cx("m-0 flex list-none flex-col gap-1.5 p-0", own && "items-end")}>
+    <ul className={cx("m-0 flex list-none flex-col gap-1.5 p-0", own && "items-end log-compact:items-start")}>
       {files.map((file) => (
         <li key={file.id}>
           {isPreviewable(file.mediaType) ? (
@@ -93,7 +100,7 @@ function FileList({ files, own }: { readonly files: readonly MessageFile[]; read
             <a
               href={fileHref(file.id)}
               download={file.originalName}
-              className="flex items-center gap-2.5 rounded-[14px] bg-white/6 px-3 py-2.5 text-fg no-underline hover:bg-white/10 hover:text-fg"
+              className="flex items-center gap-2.5 rounded-[14px] bg-wash-strong px-3 py-2.5 text-fg no-underline hover:bg-wash-hover hover:text-fg"
             >
               <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-accent/25 text-[11px] font-semibold text-accent-soft">
                 {fileBadge(file.originalName)}
@@ -131,7 +138,7 @@ function MessageActions({
   const client = useQueryClient();
   const request = useMutation({
     mutationFn: () => api.requestDeletion(message.id),
-    onSuccess: (mark) => setMark(client, message, mark),
+    onSuccess: (mark) => setDeletionMark(client, message.roomId, message.id, mark),
   });
   const items: MenuItem[] = [];
   if (canDelete(room, selfId)) items.push({ label: "Delete message", icon: "trash", danger: true, onSelect: () => onDelete(message) });
@@ -168,7 +175,7 @@ function DeletionNote({
   const client = useQueryClient();
   const settle = (deleted: boolean) => {
     if (deleted) removeMessage(client, room.id, message.id);
-    else setMark(client, message, null);
+    else setDeletionMark(client, message.roomId, message.id, null);
   };
   const accept = useMutation({ mutationFn: () => api.acceptDeletion(mark.id), onSuccess: () => settle(true) });
   const decline = useMutation({ mutationFn: () => api.declineDeletion(mark.id), onSuccess: () => settle(false) });
@@ -177,7 +184,7 @@ function DeletionNote({
   const creator = room.creatorId === selfId;
   const mine = mark.requesterId === selfId;
   return (
-    <div role="note" className="flex flex-wrap items-center gap-2 rounded-[12px] border border-amber/30 bg-amber/10 px-3 py-2 text-xs text-[#ffd59a]">
+    <div role="note" className="flex flex-wrap items-center gap-2 rounded-[12px] border border-amber/30 bg-amber/10 px-3 py-2 text-xs text-amber-soft">
       <span>{mine ? "You asked the creator to delete this." : `${nameOf(mark.requesterId)} asked to delete this.`}</span>
       {creator && !mine ? (
         <>
@@ -197,14 +204,4 @@ function DeletionNote({
       {error === null ? null : <span role="alert" className="w-full text-coral-soft">{messageOf(error)}</span>}
     </div>
   );
-}
-
-function setMark(client: ReturnType<typeof useQueryClient>, message: Message, mark: DeletionMark | null): void {
-  client.setQueryData<InfiniteData<MessagePage, string | null>>(queryKeys.messages(message.roomId), (data) => {
-    if (data === undefined) return data;
-    return {
-      ...data,
-      pages: data.pages.map((page) => page.map((row) => (row.id === message.id ? { ...row, deletionRequest: mark } : row))),
-    };
-  });
 }

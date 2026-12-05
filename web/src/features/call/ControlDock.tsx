@@ -4,7 +4,8 @@ import { useState } from "react";
 import type { LiveMode } from "../../lib/api/schemas.ts";
 import { cx } from "../../ui/cx.ts";
 import { Icon, type IconName } from "../../ui/Icon.tsx";
-import { AUDIO_CAPTURE } from "./callEngine.ts";
+import { useSettings } from "../../app/settings.ts";
+import { audioCapture } from "./devices.ts";
 import { useCall } from "./CallProvider.tsx";
 import { DeviceSettingsDialog } from "./DeviceSettingsDialog.tsx";
 
@@ -18,9 +19,10 @@ type DockProps = {
 export function ControlDock({ mode, onOpenLog }: DockProps) {
   const call = useCall();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const calls = useSettings().calls;
   const mic = useTrackToggle({
     source: Track.Source.Microphone,
-    captureOptions: AUDIO_CAPTURE,
+    captureOptions: audioCapture(calls),
     onDeviceError: (error) => call.reportDeviceError(error, "audioinput"),
   });
   const camera = useTrackToggle({

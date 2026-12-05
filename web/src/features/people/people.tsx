@@ -6,11 +6,12 @@ import { api, queryKeys } from "../../lib/api/client.ts";
 import { messageOf } from "../../lib/api/http.ts";
 import type { ContactRequest, PublicAccount } from "../../lib/api/schemas.ts";
 import { SEARCH_MAX } from "../../lib/validate.ts";
-import { Avatar } from "../../ui/Avatar.tsx";
 import { Button, IconButton } from "../../ui/Button.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { EmptyNote, ErrorNote, SkeletonRows } from "../../ui/Notice.tsx";
+import { StarToggle } from "./Favorites.tsx";
+import { PersonAvatar } from "./PersonAvatar.tsx";
 
 const SEARCH_DELAY_MS = 250;
 const SEARCH_MIN = 2;
@@ -51,13 +52,13 @@ function usePeopleRefresh() {
   };
 }
 
-function PersonRow({ person, children, presence }: { readonly person: PublicAccount; readonly children?: ReactNode; readonly presence?: "online" | "away" }) {
+function PersonRow({ person, children, detail }: { readonly person: PublicAccount; readonly children?: ReactNode; readonly detail?: string | null }) {
   return (
     <li className="flex items-center gap-3">
-      <Avatar id={person.id} name={person.displayName} size={36} {...(presence === undefined ? {} : { presence })} />
+      <PersonAvatar id={person.id} name={person.displayName} avatarUrl={person.avatarUrl} size={36} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{person.displayName}</div>
-        <div className="truncate text-xs text-muted">@{person.handle}</div>
+        <div className="truncate text-xs text-muted">{detail ?? `@${person.handle}`}</div>
       </div>
       {children}
     </li>
@@ -72,7 +73,7 @@ function SectionHeading({ id, children }: { readonly id: string; readonly childr
   );
 }
 
-/** Find accounts by handle or display name and send a contact request or bookmark them. */
+/** Find accounts by handle or display name and send a contact request or add them to favorites. */
 export function ContactSearch() {
   const self = useSelf();
   const inputId = useId();
@@ -116,7 +117,7 @@ export function ContactSearch() {
           placeholder="@handle"
           autoComplete="off"
           spellCheck={false}
-          className="h-12 w-full rounded-control border border-white/10 bg-wash-strong ps-10 pe-3.5 text-sm text-fg outline-none placeholder:text-faint focus:border-accent focus:shadow-[0_0_0_4px_rgb(124_92_255/0.25)]"
+          className="h-12 w-full rounded-control border border-field-border bg-wash-strong ps-10 pe-3.5 text-sm text-fg outline-none placeholder:text-faint focus:border-accent focus:ring-4 focus:ring-accent/25"
         />
       </div>
       <div aria-live="polite">
@@ -159,8 +160,7 @@ function SearchAction({ person, isSelf, isContact, requested, incoming }: Search
   const openRoom = useOpenDirectRoom();
   const ask = useMutation({ mutationFn: () => api.requestContact(person.id), onSuccess: refresh });
   const accept = useMutation({ mutationFn: (id: string) => api.acceptContactRequest(id), onSuccess: refresh });
-  const pin = useMutation({ mutationFn: () => api.bookmarkAccount(person.id), onSuccess: refresh });
-  const error = ask.error ?? accept.error ?? pin.error ?? openRoom.error;
+  const error = ask.error ?? accept.error ?? openRoom.error;
   if (isSelf) return <span className="text-xs text-muted">You</span>;
   return (
     <div className="flex flex-col items-end gap-1">
@@ -178,13 +178,7 @@ function SearchAction({ person, isSelf, isContact, requested, incoming }: Search
             Add contact
           </Button>
         )}
-        <IconButton
-          icon="pin"
-          label={pin.isSuccess ? `${person.displayName} is bookmarked` : `Bookmark ${person.displayName}`}
-          size="sm"
-          disabled={pin.isPending || pin.isSuccess}
-          onClick={() => pin.mutate()}
-        />
+        <StarToggle accountId={person.id} name={person.displayName} />
       </div>
       {error === null ? null : <span role="alert" className="text-xs text-coral-soft">{messageOf(error)}</span>}
     </div>
@@ -217,6 +211,7 @@ function RequestRow({ request }: { readonly request: ContactRequest }) {
     id: request.fromId,
     handle: request.handle ?? "unknown",
     displayName: request.displayName ?? "Someone",
+    avatarUrl: null,
   };
   const error = accept.error ?? decline.error;
   return (
@@ -253,7 +248,8 @@ export function ContactList({ manage = false }: { readonly manage?: boolean }) {
       ) : (
         <ul className="m-0 flex list-none flex-col gap-3 p-0">
           {contacts.data.map((contact) => (
-            <PersonRow key={contact.id} person={contact}>
+            <PersonRow key={contact.id} person={contact} detail={contact.statusText}>
+              <StarToggle accountId={contact.id} name={contact.displayName} />
               <IconButton
                 icon="rooms"
                 size="sm"
@@ -299,35 +295,5 @@ function RemoveContactDialog({ contact, onClose }: { readonly contact: PublicAcc
         </Button>
       </div>
     </Dialog>
-  );
-}
-
-/** Accounts this person pinned. A pin on a non-contact offers the contact request. */
-export function AccountBookmarks() {
-  const bookmarks = useBookmarks();
-  const contacts = useContacts();
-  const refresh = usePeopleRefresh();
-  const unpin = useMutation({ mutationFn: (id: string) => api.removeBookmark(id), onSuccess: refresh });
-  const ask = useMutation({ mutationFn: (accountId: string) => api.requestContact(accountId), onSuccess: refresh });
-  const pins = (bookmarks.data ?? []).filter((row) => row.kind === "account");
-  const contactIds = new Set((contacts.data ?? []).map((contact) => contact.id));
-  if (pins.length === 0) return null;
-  return (
-    <section aria-labelledby="pinned-people" className="flex flex-col gap-3">
-      <SectionHeading id="pinned-people">Bookmarked people</SectionHeading>
-      <ul className="m-0 flex list-none flex-col gap-3 p-0">
-        {pins.map((pin) => (
-          <PersonRow key={pin.id} person={{ id: pin.accountId, handle: pin.handle ?? "unknown", displayName: pin.displayName ?? "Account" }}>
-            {contactIds.has(pin.accountId) ? null : (
-              <Button size="sm" tone="ghost" busy={ask.isPending && ask.variables === pin.accountId} onClick={() => ask.mutate(pin.accountId)}>
-                Add contact
-              </Button>
-            )}
-            <IconButton icon="close" size="sm" label={`Remove bookmark on ${pin.displayName ?? "account"}`} onClick={() => unpin.mutate(pin.id)} />
-          </PersonRow>
-        ))}
-      </ul>
-      {unpin.isError || ask.isError ? <ErrorNote>{messageOf(unpin.error ?? ask.error)}</ErrorNote> : null}
-    </section>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { Settings } from "../../lib/settings/schema.ts";
 
 export type DeviceKind = "audioinput" | "videoinput" | "audiooutput";
 
@@ -78,10 +79,16 @@ export function useDeviceList(kind: DeviceKind, refreshKey: unknown): readonly M
 
 const STORAGE_KEY = "vesper.devices";
 
-export type DevicePreference = { readonly micId: string; readonly cameraId: string };
+/** Device ids are per machine, so they stay in this browser and never go into the account settings. */
+export type DevicePreference = { readonly micId: string; readonly cameraId: string; readonly speakerId: string };
+
+/** Microphone processing from the account settings ("Voice & video"). */
+export function audioCapture(calls: Settings["calls"]): { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean } {
+  return { echoCancellation: calls.echoCancellation, noiseSuppression: calls.noiseSuppression, autoGainControl: calls.autoGainControl };
+}
 
 export function readDevicePreference(): DevicePreference {
-  const fallback = { micId: "", cameraId: "" };
+  const fallback = { micId: "", cameraId: "", speakerId: "" };
   const raw = safeStorage()?.getItem(STORAGE_KEY);
   if (raw === null || raw === undefined) return fallback;
   try {
@@ -91,6 +98,7 @@ export function readDevicePreference(): DevicePreference {
     return {
       micId: typeof record.micId === "string" ? record.micId.slice(0, 200) : "",
       cameraId: typeof record.cameraId === "string" ? record.cameraId.slice(0, 200) : "",
+      speakerId: typeof record.speakerId === "string" ? record.speakerId.slice(0, 200) : "",
     };
   } catch (error) {
     if (error instanceof SyntaxError) return fallback;

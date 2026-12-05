@@ -5,7 +5,7 @@ import { api, queryKeys } from "../../lib/api/client.ts";
 import { messageOf } from "../../lib/api/http.ts";
 import type { Invite, PublicAccount, Room } from "../../lib/api/schemas.ts";
 import { ROOM_NAME_MAX, roomNameRule } from "../../lib/validate.ts";
-import { Avatar } from "../../ui/Avatar.tsx";
+import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { Field } from "../../ui/Field.tsx";
@@ -87,7 +87,7 @@ function MemberList({ room }: { readonly room: Room }) {
       <ul className="m-0 flex list-none flex-col gap-3 p-0">
         {room.members.map((member) => (
           <li key={member.id} className="flex items-center gap-3">
-            <Avatar id={member.id} name={member.displayName} size={34} />
+            <PersonAvatar id={member.id} name={member.displayName} avatarUrl={member.avatarUrl} size={34} />
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium">{member.displayName}</div>
               <div className="truncate text-xs text-muted">@{member.handle}</div>
@@ -108,6 +108,15 @@ function InviteSection({ room }: { readonly room: Room }) {
   const sent = (invites.data ?? []).filter((invite) => invite.roomId === room.id && invite.fromId === self.id && invite.status === "pending");
   const invitedIds = new Set(sent.map((invite) => invite.toId));
   const candidates = (contacts.data ?? []).filter((contact) => !memberIds.has(contact.id) && !invitedIds.has(contact.id));
+  // Declined invites stay visible to the inviter; inviting the person again makes a new invite.
+  const declined = [
+    ...new Map(
+      (invites.data ?? [])
+        .filter((invite) => invite.roomId === room.id && invite.fromId === self.id && invite.status === "declined")
+        .filter((invite) => !memberIds.has(invite.toId) && !invitedIds.has(invite.toId))
+        .map((invite) => [invite.toId, invite]),
+    ).values(),
+  ];
   const full = room.members.length >= MEMBER_LIMIT;
 
   return (
@@ -138,6 +147,20 @@ function InviteSection({ room }: { readonly room: Room }) {
           </ul>
         </>
       )}
+      {declined.length === 0 ? null : (
+        <>
+          <h3 className="m-0 mt-2 text-[13px] font-semibold text-fg-soft">Declined</h3>
+          <ul className="m-0 flex list-none flex-col gap-3 p-0">
+            {declined.map((invite) => (
+              <li key={invite.id} className="flex items-center gap-3">
+                <PersonAvatar id={invite.toId} name={invite.displayName ?? "A contact"} size={34} />
+                <div className="min-w-0 flex-1 truncate text-sm">{invite.displayName ?? "A contact"}</div>
+                <span className="rounded-full bg-wash-strong px-2 py-0.5 text-[11px] text-fg-soft">Declined</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }
@@ -150,7 +173,7 @@ function InviteRow({ room, contact }: { readonly room: Room; readonly contact: P
   });
   return (
     <li className="flex items-center gap-3">
-      <Avatar id={contact.id} name={contact.displayName} size={34} />
+      <PersonAvatar id={contact.id} name={contact.displayName} avatarUrl={contact.avatarUrl} size={34} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{contact.displayName}</div>
         {invite.isError ? <div role="alert" className="text-xs text-coral-soft">{messageOf(invite.error)}</div> : <div className="truncate text-xs text-muted">@{contact.handle}</div>}
@@ -171,7 +194,7 @@ function SentInviteRow({ invite }: { readonly invite: Invite }) {
   const name = invite.displayName ?? "A contact";
   return (
     <li className="flex items-center gap-3">
-      <Avatar id={invite.toId} name={name} size={34} />
+      <PersonAvatar id={invite.toId} name={name} size={34} />
       <div className="min-w-0 flex-1 truncate text-sm">{name}</div>
       {revoke.isError ? <span role="alert" className="text-xs text-coral-soft">{messageOf(revoke.error)}</span> : null}
       <Button size="sm" tone="quiet" busy={revoke.isPending} onClick={() => revoke.mutate()}>

@@ -3,7 +3,9 @@ import {
   bookmarkListSchema,
   callTicketSchema,
   contactListSchema,
+  inviteListSchema,
   messagePageSchema,
+  messageWindowSchema,
   roomListSchema,
   roomSchema,
 } from "./schemas.ts";
@@ -19,8 +21,9 @@ const message = { id: M, roomId: R, authorId: A, body: "hi", clientMessageId: B,
 describe("payload guards", () => {
   it("accepts a list bare or wrapped", () => {
     const row = { id: A, handle: "mira_k", displayName: "Mira" };
-    expect(contactListSchema.parse([row])).toEqual([row]);
-    expect(contactListSchema.parse({ contacts: [row] })).toEqual([row]);
+    const parsed = { ...row, avatarUrl: null, presence: null, statusText: null };
+    expect(contactListSchema.parse([row])).toEqual([parsed]);
+    expect(contactListSchema.parse({ contacts: [row] })).toEqual([parsed]);
   });
 
   it("refuses a contact with a malformed handle", () => {
@@ -110,5 +113,54 @@ describe("socket frames", () => {
 
   it("drops a call frame with a bad mode", () => {
     expect(parseFrame(JSON.stringify({ type: "call", roomId: R, mode: "party", participants: [] }))).toBeNull();
+  });
+});
+
+describe("round 2 fields", () => {
+  it("reads presence, status text, and an avatar served by this origin", () => {
+    const [contact] = contactListSchema.parse([
+      { id: A, handle: "mira_k", displayName: "Mira", presence: "dnd", statusText: "Heads down", avatarUrl: `/api/avatars/${A}?v=${B}` },
+    ]);
+    expect(contact?.presence).toBe("dnd");
+    expect(contact?.statusText).toBe("Heads down");
+    expect(contact?.avatarUrl).toBe(`/api/avatars/${A}?v=${B}`);
+  });
+
+  it("drops an avatar URL pointing anywhere else without failing the row", () => {
+    const [contact] = contactListSchema.parse([{ id: A, handle: "mira_k", displayName: "Mira", avatarUrl: "https://evil.example.com/a.png" }]);
+    expect(contact?.avatarUrl).toBeNull();
+  });
+
+  it("reads unread counts and defaults them to zero for an older server", () => {
+    const room = { id: R, name: "Studio", kind: "group", creatorId: A, memberCount: 2, callMode: "idle" };
+    expect(roomListSchema.parse([{ ...room, unreadCount: 4, lastReadMessageId: M }])[0]?.unreadCount).toBe(4);
+    expect(roomListSchema.parse([room])[0]?.unreadCount).toBe(0);
+  });
+
+  it("reads declined invites with their inviter", () => {
+    const [invite] = inviteListSchema.parse([
+      { id: M, roomId: R, fromId: A, toId: B, status: "declined", roomName: "Studio", inviter: { id: A, handle: "mira_k", displayName: "Mira" } },
+    ]);
+    expect(invite?.status).toBe("declined");
+    expect(invite?.inviter?.displayName).toBe("Mira");
+  });
+
+  it("reads a delta window, and a bare page as a server without delta sync", () => {
+    const delta = messageWindowSchema.parse({ messages: [message], hasMore: true, deletedIds: [A] });
+    const bare = messageWindowSchema.parse([message]);
+    expect(delta.hasMore).toBe(true);
+    expect(delta.deletedIds).toEqual([A]);
+    expect(bare.hasMore).toBeNull();
+    expect(bare.deletedIds).toEqual([]);
+  });
+
+  it("parses the new socket frames", () => {
+    expect(parseFrame(JSON.stringify({ type: "read", roomId: R, messageId: M }))?.type).toBe("read");
+    expect(parseFrame(JSON.stringify({ type: "messageDeleted", roomId: R, messageId: M }))?.type).toBe("messageDeleted");
+    expect(parseFrame(JSON.stringify({ type: "invite", inviteId: M, roomId: R, roomName: "Studio", inviterId: A }))?.type).toBe("invite");
+    expect(parseFrame(JSON.stringify({ type: "inviteDeclined", inviteId: M, roomId: R }))?.type).toBe("inviteDeclined");
+    expect(parseFrame(JSON.stringify({ type: "settings", version: 3 }))?.type).toBe("settings");
+    expect(parseFrame(JSON.stringify({ type: "presence", accountId: A, status: "idle" }))?.type).toBe("presence");
+    expect(parseFrame(JSON.stringify({ type: "presence", accountId: A, status: "invisible" }))).toBeNull();
   });
 });

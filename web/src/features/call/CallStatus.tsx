@@ -28,7 +28,7 @@ export function ConnectionBanner({ call }: { readonly call: CallInRoom }) {
   return (
     <p role="status" aria-live="polite" className={cx("m-0 text-sm", message === null && "sr-only")}>
       {message === null ? "Connected to the call." : (
-        <span className="inline-flex items-center gap-2 rounded-full border border-amber/30 bg-amber/12 px-3 py-1.5 text-[#ffd59a]">
+        <span className="inline-flex items-center gap-2 rounded-full border border-amber/30 bg-amber/12 px-3 py-1.5 text-amber-soft">
           <span aria-hidden="true" className="size-2 animate-pulse rounded-full bg-amber motion-reduce:animate-none" />
           {message}
         </span>

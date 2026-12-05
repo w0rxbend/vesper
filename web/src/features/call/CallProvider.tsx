@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Room } from "livekit-client";
 import { createContext, Suspense, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSettings } from "../../app/settings.ts";
 import { useSocketFrames } from "../../app/socket.tsx";
 import { api, queryKeys } from "../../lib/api/client.ts";
 import { ApiError, messageOf } from "../../lib/api/http.ts";
@@ -20,7 +21,7 @@ import {
   type LiveCall,
   type PendingJoin,
 } from "./callState.ts";
-import { deviceErrorMessage, saveDevicePreference } from "./devices.ts";
+import { audioCapture, deviceErrorMessage, readDevicePreference, saveDevicePreference } from "./devices.ts";
 import { LazyCallAudio, LazyPreJoinDialog, loadCallEngine, prefetchCallCodeWhenIdle } from "./lazyCall.tsx";
 
 export type CallApi = {
@@ -33,6 +34,11 @@ export type CallApi = {
   openPreJoin(target: CallTarget): void;
   cancelPreJoin(): void;
   join(choices: DeviceChoices): Promise<void>;
+  /**
+   * Joins without the device check, for one-click calls (a favorite's call button). The click is
+   * the consent; which devices start comes from the "join muted" and "camera off" settings.
+   */
+  startNow(target: CallTarget, choices: DeviceChoices): Promise<void>;
   leave(): Promise<void>;
   retry(): Promise<void>;
   dismissNotice(): void;
@@ -66,6 +72,12 @@ export function CallProvider({ children }: { readonly children: ReactNode }) {
   // the same step as the state, so it is never one render behind.
   const stateRef = useRef(state);
   const roomRef = useRef<Room | null>(null);
+  // The call settings at the moment of connecting (audio processing).
+  const callSettings = useSettings().calls;
+  const callSettingsRef = useRef(callSettings);
+  useEffect(() => {
+    callSettingsRef.current = callSettings;
+  });
 
   const dispatch = useCallback((action: CallAction) => {
     const next = callReducer(stateRef.current, action);
@@ -111,7 +123,9 @@ export function CallProvider({ children }: { readonly children: ReactNode }) {
     }
     if (stateRef.current.active !== live) return;
     dispatch({ type: "connected", live, at: Date.now() });
-    await engine.publishChosenDevices(callRoom, live.mode, live.choices, reportDeviceError);
+    const speakerId = readDevicePreference().speakerId;
+    if (speakerId !== "") await callRoom.switchActiveDevice("audiooutput", speakerId).catch(() => undefined);
+    await engine.publishChosenDevices(callRoom, live.mode, live.choices, reportDeviceError, audioCapture(callSettingsRef.current));
   }, [dispatch, reportDeviceError]);
 
   /** The call room and a ticket for `fetching`, or null after reporting why there is none. */
@@ -147,10 +161,17 @@ export function CallProvider({ children }: { readonly children: ReactNode }) {
   const join = useCallback(async (choices: DeviceChoices) => {
     const current = stateRef.current.pending;
     if (current?.phase !== "prejoin") return;
-    saveDevicePreference({ micId: choices.micId, cameraId: choices.cameraId });
+    saveDevicePreference({ ...readDevicePreference(), micId: choices.micId, cameraId: choices.cameraId });
     const { phase: _phase, error: _error, ...target } = current;
     await fetchAndConnect({ ...target, phase: "fetching", choices });
   }, [fetchAndConnect]);
+
+  const startNow = useCallback(
+    async (target: CallTarget, choices: DeviceChoices) => {
+      await fetchAndConnect({ ...target, phase: "fetching", choices });
+    },
+    [fetchAndConnect],
+  );
 
   const retry = useCallback(async () => {
     const current = stateRef.current.active;
@@ -202,12 +223,13 @@ export function CallProvider({ children }: { readonly children: ReactNode }) {
       openPreJoin: (target) => dispatch({ type: "openPreJoin", target }),
       cancelPreJoin: () => dispatch({ type: "cancelPreJoin" }),
       join,
+      startNow,
       leave,
       retry,
       dismissNotice: () => setNotice(null),
       reportDeviceError,
     }),
-    [state, room, notice, dispatch, join, leave, retry, reportDeviceError],
+    [state, room, notice, dispatch, join, startNow, leave, retry, reportDeviceError],
   );
 
   return (

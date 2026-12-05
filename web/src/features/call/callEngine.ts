@@ -55,17 +55,23 @@ export async function connectCallRoom(room: Room, ticket: CallTicket): Promise<v
   await room.connect(ticket.url, ticket.token);
 }
 
-/** Turns on exactly the devices the person switched on before joining. */
+/**
+ * Turns on exactly the devices the person switched on before joining. `capture` is the
+ * microphone processing from the settings; it also becomes the room's default for a microphone
+ * turned on later in the call.
+ */
 export async function publishChosenDevices(
   room: Room,
   mode: LiveMode,
   choices: DeviceChoices,
   report: CallRoomEvents["deviceFailed"],
+  capture: AudioCaptureOptions = AUDIO_CAPTURE,
 ): Promise<void> {
   const participant = room.localParticipant;
+  room.options.audioCaptureDefaults = { ...room.options.audioCaptureDefaults, ...capture };
   if (choices.micOn) {
     await participant
-      .setMicrophoneEnabled(true, { ...AUDIO_CAPTURE, ...(choices.micId === "" ? {} : { deviceId: choices.micId }) })
+      .setMicrophoneEnabled(true, { ...capture, ...(choices.micId === "" ? {} : { deviceId: choices.micId }) })
       .catch((error: unknown) => report(error, "audioinput"));
   }
   if (choices.cameraOn && mode === "video") {

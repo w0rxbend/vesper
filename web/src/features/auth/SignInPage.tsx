@@ -175,7 +175,7 @@ function AccountForm({ mode, onMode }: { readonly mode: Mode; readonly onMode: (
             type="button"
             onClick={() => setShowPassword((shown) => !shown)}
             aria-pressed={showPassword}
-            className="absolute top-[30px] right-2 h-9 cursor-pointer rounded-chip px-2.5 text-xs font-semibold text-fg-soft hover:bg-wash-strong hover:text-white"
+            className="absolute top-[30px] right-2 h-9 cursor-pointer rounded-chip px-2.5 text-xs font-semibold text-fg-soft hover:bg-wash-strong hover:text-fg"
           >
             {showPassword ? "Hide" : "Show"}
             <span className="sr-only"> password</span>
@@ -224,7 +224,7 @@ function ModeTabs({ mode, onMode }: { readonly mode: Mode; readonly onMode: (mod
             onClick={() => onMode(tab.mode)}
             className={cx(
               "flex-1 cursor-pointer rounded-[10px] p-2.5 text-sm font-semibold transition-colors duration-150",
-              selected ? "bg-pearl text-on-pearl" : "text-muted hover:text-white",
+              selected ? "bg-pearl text-on-pearl" : "text-muted hover:text-fg",
             )}
           >
             {tab.label}

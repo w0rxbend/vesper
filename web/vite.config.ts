@@ -2,6 +2,7 @@
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
+import { VitePWA } from "vite-plugin-pwa";
 
 // The Pekko server. VESPER_API_ORIGIN points the dev and preview proxies elsewhere.
 const pekko = process.env.VESPER_API_ORIGIN ?? "http://127.0.0.1:8080";
@@ -32,6 +33,9 @@ function securityHeaders(dev: boolean): Record<string, string> {
       "media-src 'self' blob:",
       "font-src 'self'",
       `connect-src 'self'${devSockets} ${liveKitOrigins}`,
+      // The service worker runs from this origin; LiveKit runs its audio worklets from blob: URLs.
+      "worker-src 'self' blob:",
+      "manifest-src 'self'",
     ].join("; "),
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
@@ -41,10 +45,47 @@ function securityHeaders(dev: boolean): Record<string, string> {
   };
 }
 
+/**
+ * The installable app. Workbox precaches the built files and serves index.html for navigations, so
+ * the app starts offline and paints from IndexedDB. Nothing is cached at runtime: /api (files and
+ * avatars included) and /ws always go to the network, and navigations to them are never answered
+ * with the page. The worker waits for the person to accept an update (src/lib/pwa/pwa.ts).
+ */
+const pwa = VitePWA({
+  registerType: "prompt",
+  injectRegister: false,
+  manifest: {
+    name: "Vesper",
+    short_name: "Vesper",
+    description: "Rooms, messages, and calls with your contacts.",
+    id: "/",
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    background_color: "#07080d",
+    theme_color: "#07080d",
+    icons: [
+      { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { src: "/icons/maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+    ],
+  },
+  workbox: {
+    globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
+    navigateFallback: "/index.html",
+    navigateFallbackDenylist: [/^\/api(\/|$)/, /^\/ws(\/|$)/],
+    runtimeCaching: [],
+    cleanupOutdatedCaches: true,
+    // The LiveKit chunk is about 600 kB; precache it so a call opens without a download.
+    maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+  },
+  devOptions: { enabled: false },
+});
+
 export default defineConfig(({ command }) => {
   const dev = command === "serve";
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), pwa],
     html: dev ? { cspNonce: devNonce } : {},
     server: {
       host: "127.0.0.1",

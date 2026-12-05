@@ -3,10 +3,19 @@
 @import "@fontsource-variable/space-grotesk";
 
 /*
-  Night Glass tokens. Components use these names (bg-glass, text-muted, rounded-card, ...)
+  Design tokens. Components use these names (bg-glass, text-muted, rounded-card, py-row, ...)
   instead of raw values, so a palette change happens here only.
+
+  The values below are the Night Glass theme, the default. The theme engine
+  (src/lib/settings/theme.ts) sets data attributes on <html> from the appearance settings, and the
+  blocks under "Themes" further down override these tokens per theme. New screens must use tokens,
+  not raw colors such as text-white or bg-white/6, or they will not follow the daylight theme.
+  Every theme keeps text tokens at WCAG AA contrast (4.5:1) on ink, panel, glass, and dock;
+  src/lib/settings/themeContrast.test.ts checks this file.
+
+  `static` emits every variable, so the theme overrides always have a default to replace.
 */
-@theme {
+@theme static {
   --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
   --font-display: "Space Grotesk Variable", "Space Grotesk", "Inter Variable", system-ui, sans-serif;
 
@@ -20,6 +29,8 @@
   --color-wash-hover: rgb(255 255 255 / 0.12);
   --color-line: rgb(255 255 255 / 0.08);
   --color-line-strong: rgb(255 255 255 / 0.14);
+  /* The outline of text fields and selects: 3:1 against the surface and the fill (WCAG 1.4.11). */
+  --color-field-border: rgb(255 255 255 / 0.4);
 
   --color-fg: #eef0f6;
   --color-fg-soft: #c7cad6;
@@ -40,6 +51,22 @@
   --color-mint-soft: #6ee7b7;
   --color-on-mint: #04140d;
   --color-amber: #ffb04a;
+  --color-amber-soft: #ffd59a;
+  /* Text on filled accent controls. */
+  --color-on-accent: #ffffff;
+  --color-link-hover: #ffffff;
+  /* The three glows behind the shell, a translucent selection, the modal scrim, and scrollbars. */
+  --color-backdrop-1: #3b1d8f;
+  --color-backdrop-2: #c2264f;
+  --color-backdrop-3: #1b3a8f;
+  --color-selection: rgb(124 92 255 / 0.45);
+  --color-scrim: rgb(4 5 9 / 0.62);
+  --color-scroll-thumb: rgb(255 255 255 / 0.14);
+
+  /* Density: rows, list gaps, and panel padding shrink in the compact density. */
+  --spacing-row: 0.625rem;
+  --spacing-gutter: 0.75rem;
+  --spacing-panel: 1.25rem;
 
   --radius-control: 14px;
   --radius-chip: 11px;
@@ -82,10 +109,113 @@
   }
 }
 
+/* Settings-driven variants for the UI: `compact:py-1`, `log-compact:hidden`, `no-avatars:hidden`, `daylight:shadow-none`. */
+@custom-variant compact (&:where([data-density="compact"], [data-density="compact"] *));
+@custom-variant log-compact (&:where([data-message-layout="compact"], [data-message-layout="compact"] *));
+@custom-variant no-avatars (&:where([data-show-avatars="false"], [data-show-avatars="false"] *));
+@custom-variant daylight (&:where([data-theme="daylight"], [data-theme="daylight"] *));
+
+/*
+  Themes. Midnight is solid: no translucency, no blur, deeper black, brighter text; it is the
+  cheapest theme to render. Daylight is the light theme.
+*/
 @layer base {
+  html[data-theme="midnight"] {
+    --color-ink: #000000;
+    --color-panel: #0b0c11;
+    --color-glass: #08090d;
+    --color-dock: #111219;
+    --color-veil: rgb(0 0 0 / 0.82);
+    --color-wash: rgb(255 255 255 / 0.06);
+    --color-wash-strong: rgb(255 255 255 / 0.1);
+    --color-wash-hover: rgb(255 255 255 / 0.16);
+    --color-line: rgb(255 255 255 / 0.14);
+    --color-line-strong: rgb(255 255 255 / 0.22);
+    --color-field-border: rgb(255 255 255 / 0.4);
+    --color-fg: #ffffff;
+    --color-fg-soft: #e3e6ef;
+    --color-muted: #bcc2d3;
+    --color-faint: #a2a9bd;
+    --color-pearl: #ffffff;
+    --color-on-pearl: #0c0a14;
+    --color-accent: #8f74ff;
+    --color-accent-strong: #5b3fe0;
+    --color-accent-soft: #d6caff;
+    --color-coral: #ff5c79;
+    --color-coral-soft: #ffb3c1;
+    --color-on-coral: #160307;
+    --color-mint: #3ddc9f;
+    --color-mint-soft: #86efc4;
+    --color-on-mint: #03120b;
+    --color-backdrop-1: #000000;
+    --color-backdrop-2: #000000;
+    --color-backdrop-3: #000000;
+    --color-scrim: rgb(0 0 0 / 0.8);
+    --color-scroll-thumb: rgb(255 255 255 / 0.22);
+    --shadow-shell: none;
+    --shadow-dock: 0 0 0 1px rgb(255 255 255 / 0.14);
+    --blur-xs: 0px;
+    --blur-sm: 0px;
+    --blur-md: 0px;
+    --blur-lg: 0px;
+    --blur-xl: 0px;
+    --blur-2xl: 0px;
+    --blur-3xl: 0px;
+  }
+
+  html[data-theme="daylight"] {
+    color-scheme: light;
+    --color-ink: #f4f5f9;
+    --color-panel: #ffffff;
+    --color-glass: rgb(255 255 255 / 0.86);
+    --color-dock: rgb(255 255 255 / 0.94);
+    --color-veil: rgb(240 241 246 / 0.72);
+    --color-wash: rgb(15 18 30 / 0.04);
+    --color-wash-strong: rgb(15 18 30 / 0.07);
+    --color-wash-hover: rgb(15 18 30 / 0.1);
+    --color-line: rgb(15 18 30 / 0.1);
+    --color-line-strong: rgb(15 18 30 / 0.16);
+    --color-field-border: rgb(15 18 30 / 0.5);
+    --color-fg: #14161f;
+    --color-fg-soft: #2f3342;
+    --color-muted: #4b5165;
+    --color-faint: #5a6075;
+    --color-pearl: #1b1d29;
+    --color-on-pearl: #f6f7fb;
+    --color-accent: #6a4cf0;
+    --color-accent-strong: #5536db;
+    --color-accent-soft: #4b2fc9;
+    --color-coral: #c8203f;
+    --color-coral-soft: #b0173a;
+    --color-on-coral: #ffffff;
+    --color-mint: #0a7d56;
+    --color-mint-soft: #056b49;
+    --color-on-mint: #ffffff;
+    --color-amber: #b86a00;
+    --color-amber-soft: #7a4300;
+    --color-link-hover: #14161f;
+    --color-backdrop-1: #dcd3ff;
+    --color-backdrop-2: #ffd6df;
+    --color-backdrop-3: #d4e2ff;
+    --color-selection: rgb(106 76 240 / 0.25);
+    --color-scrim: rgb(20 22 31 / 0.4);
+    --color-scroll-thumb: rgb(15 18 30 / 0.2);
+    --shadow-shell: 0 30px 80px rgb(20 22 40 / 0.14);
+    --shadow-dock: 0 16px 40px rgb(20 22 40 / 0.16);
+    --shadow-accent: 0 12px 30px rgb(85 54 219 / 0.25);
+  }
+
+  html[data-density="compact"] {
+    --spacing-row: 0.375rem;
+    --spacing-gutter: 0.5rem;
+    --spacing-panel: 0.875rem;
+  }
+
   html {
     color-scheme: dark;
     background: var(--color-ink);
+    /* Every rem scales with the font scale setting. */
+    font-size: calc(100% * var(--font-scale, 1));
   }
 
   body {
@@ -95,11 +225,15 @@
     color: var(--color-fg);
     -webkit-font-smoothing: antialiased;
     background:
-      radial-gradient(60rem 40rem at 0% 0%, #3b1d8f 0%, transparent 60%),
-      radial-gradient(50rem 36rem at 100% 100%, #c2264f 0%, transparent 60%),
-      radial-gradient(40rem 30rem at 85% 10%, #1b3a8f 0%, transparent 55%),
+      radial-gradient(60rem 40rem at 0% 0%, var(--color-backdrop-1) 0%, transparent 60%),
+      radial-gradient(50rem 36rem at 100% 100%, var(--color-backdrop-2) 0%, transparent 60%),
+      radial-gradient(40rem 30rem at 85% 10%, var(--color-backdrop-3) 0%, transparent 55%),
       var(--color-ink);
     background-attachment: fixed;
+  }
+
+  html[data-theme="midnight"] body {
+    background: var(--color-ink);
   }
 
   h1, h2, h3 {
@@ -111,7 +245,7 @@
     color: var(--color-accent-soft);
   }
   a:hover {
-    color: #fff;
+    color: var(--color-link-hover);
   }
 
   :focus-visible {
@@ -120,13 +254,40 @@
   }
 
   ::selection {
-    background: rgb(124 92 255 / 0.45);
+    background: var(--color-selection);
   }
 
   dialog::backdrop {
-    background: rgb(4 5 9 / 0.62);
+    background: var(--color-scrim);
     backdrop-filter: blur(6px);
   }
+
+  html[data-theme="midnight"] dialog::backdrop {
+    backdrop-filter: none;
+  }
+}
+
+/*
+  Route changes cross-fade through the View Transitions API where the browser supports it
+  (React Router's viewTransition option). The reduced-motion rules at the end of this file stop
+  the animation when the setting or the OS asks for less motion.
+*/
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+  animation-timing-function: ease-out;
+}
+::view-transition-old(root) {
+  animation-name: fade-out;
+}
+::view-transition-new(root) {
+  animation-name: fade-in-rise;
+}
+@keyframes fade-out {
+  to { opacity: 0; }
+}
+@keyframes fade-in-rise {
+  from { opacity: 0; transform: translateY(4px); }
 }
 
 @layer components {
@@ -137,16 +298,45 @@
     backdrop-filter: blur(24px);
   }
 
+  html[data-theme="midnight"] .glass-shell {
+    backdrop-filter: none;
+  }
+
   .scroll-quiet {
     scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.14) transparent;
+    scrollbar-color: var(--color-scroll-thumb) transparent;
   }
 }
 
+/*
+  Reduced motion: the setting "on" always reduces, "off" never does, and "system" (the default)
+  follows the operating system. Tailwind's motion-safe and motion-reduce variants follow the OS only.
+*/
+html[data-reduce-motion="on"]::view-transition-group(*),
+html[data-reduce-motion="on"]::view-transition-old(*),
+html[data-reduce-motion="on"]::view-transition-new(*) {
+  animation: none !important;
+}
+
+html[data-reduce-motion="on"] *,
+html[data-reduce-motion="on"] *::before,
+html[data-reduce-motion="on"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  html:not([data-reduce-motion="off"])::view-transition-group(*),
+  html:not([data-reduce-motion="off"])::view-transition-old(*),
+  html:not([data-reduce-motion="off"])::view-transition-new(*) {
+    animation: none !important;
+  }
+
+  html:not([data-reduce-motion="off"]) *,
+  html:not([data-reduce-motion="off"]) *::before,
+  html:not([data-reduce-motion="off"]) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

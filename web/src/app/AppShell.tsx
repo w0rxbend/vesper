@@ -1,25 +1,70 @@
-import { useQuery } from "@tanstack/react-query";
-import { Suspense, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { Link, NavLink, Outlet, useMatch } from "react-router";
-import { AccountDialog } from "../features/account/AccountDialog.tsx";
 import { CallNotice } from "../features/call/CallNotice.tsx";
 import { useCall } from "../features/call/CallProvider.tsx";
 import { LazyMiniCallBar } from "../features/call/lazyCall.tsx";
+import { PersonAvatar } from "../features/people/PersonAvatar.tsx";
 import { RingCenter } from "../features/ring/RingCenter.tsx";
-import { api, queryKeys } from "../lib/api/client.ts";
-import { Avatar } from "../ui/Avatar.tsx";
+import { RoomList } from "../features/rooms/RoomList.tsx";
+import { UnreadBadge } from "../features/rooms/RoomRow.tsx";
+import { useRoomShortcuts } from "../features/rooms/shortcuts.ts";
 import { cx } from "../ui/cx.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Logo } from "../ui/Logo.tsx";
+import { Toasts } from "../ui/Toasts.tsx";
+import { useViewTransition } from "./motion.ts";
+import { useUnreadTotal } from "./reading.ts";
 import { useSelf } from "./session.tsx";
 import { useSocketStatus } from "./socket.tsx";
+import { useLiveNotices } from "./liveNotices.ts";
 
-const SWITCHER_ID = "room-switcher";
+// The quick switcher loads on first use (Ctrl/Cmd+K), so the shell does not carry it.
+const QuickSwitcher = lazy(() => import("../features/switcher/QuickSwitcher.tsx"));
 
-/** The signed-in frame: icon rail (bottom bar on phones), page outlet, and app-wide call and ring layers. */
+const SIDEBAR_ID = "room-sidebar";
+const SIDEBAR_KEY = "vesper.sidebar";
+
+function readSidebarOpen(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) !== "collapsed";
+  } catch (error) {
+    if (error instanceof DOMException) return true;
+    throw error;
+  }
+}
+
+function writeSidebarOpen(open: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, open ? "open" : "collapsed");
+  } catch (error) {
+    if (!(error instanceof DOMException)) throw error;
+  }
+}
+
+/**
+ * The signed-in frame: icon rail and room list on desktop (bottom tab bar on phones), the page
+ * outlet, and the app-wide call, ring, switcher, and toast layers.
+ */
 export function AppShell() {
-  const self = useSelf();
-  const [accountOpen, setAccountOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(readSidebarOpen);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherLoaded, setSwitcherLoaded] = useState(false);
+  const inSettings = useMatch("/settings/*") !== null;
+  // On phones an open room takes the whole screen; its header has the way back.
+  const inRoom = useMatch("/rooms/:roomId") !== null;
+  const openSwitcher = useCallback(() => {
+    setSwitcherLoaded(true);
+    setSwitcherOpen(true);
+  }, []);
+  useRoomShortcuts(openSwitcher);
+  useLiveNotices();
+  const toggleSidebar = () =>
+    setSidebarOpen((open) => {
+      writeSidebarOpen(!open);
+      return !open;
+    });
+  const showSidebar = sidebarOpen && !inSettings;
+
   return (
     <div className="flex h-dvh flex-col md:p-7">
       <a
@@ -29,110 +74,95 @@ export function AppShell() {
         Skip to content
       </a>
       <div className="glass-shell flex min-h-0 flex-1 overflow-hidden max-md:rounded-none max-md:border-0 md:rounded-shell">
-        <nav aria-label="Main" className="hidden w-[76px] shrink-0 flex-col items-center gap-3 border-e border-white/6 py-[22px] md:flex">
-          <Link to="/" aria-label="Vesper home" className="mb-3.5 rounded-[13px]">
-            <Logo />
-          </Link>
-          <RailLink to="/" icon="home" label="Home" end />
-          <RoomsButton />
-          <RailLink to="/people" icon="people" label="People" />
-          <div className="flex-1" />
-          <ConnectionDot />
-          <button
-            type="button"
-            aria-label={`Account settings for ${self.displayName}`}
-            title="Account"
-            onClick={() => setAccountOpen(true)}
-            className="cursor-pointer rounded-full"
-          >
-            <Avatar id={self.id} name={self.displayName} size={40} />
-          </button>
-        </nav>
-        <div id="main" className="flex min-h-0 min-w-0 flex-1 flex-col max-md:pb-[calc(64px+env(safe-area-inset-bottom))]">
+        <Rail sidebarOpen={showSidebar} onToggleSidebar={inSettings ? null : toggleSidebar} onSearch={openSwitcher} />
+        {showSidebar ? (
+          <aside id={SIDEBAR_ID} aria-label="Room list" className="hidden w-[288px] shrink-0 flex-col border-e border-line md:flex lg:w-[312px]">
+            <RoomList variant="sidebar" onCollapse={toggleSidebar} />
+          </aside>
+        ) : null}
+        <div
+          id="main"
+          className={cx("flex min-h-0 min-w-0 flex-1 flex-col", inRoom ? "max-md:pb-[env(safe-area-inset-bottom)]" : "max-md:pb-[calc(64px+env(safe-area-inset-bottom))]")}
+        >
           <Outlet />
         </div>
       </div>
-      <MobileNav onAccount={() => setAccountOpen(true)} />
-      <RoomSwitcher />
-      <AccountDialog open={accountOpen} onClose={() => setAccountOpen(false)} />
+      {inRoom ? null : <MobileNav />}
+      {switcherLoaded ? (
+        <Suspense fallback={null}>
+          <QuickSwitcher open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
+        </Suspense>
+      ) : null}
       <CallBarSlot />
       <RingCenter />
       <CallNotice />
+      <Toasts />
     </div>
   );
 }
 
 const railClass =
-  "grid size-11 place-items-center rounded-control border border-line bg-wash text-fg-soft transition-colors duration-150 hover:bg-wash-hover hover:text-white";
-const railActive = "!border-accent/50 !bg-accent/22 !text-white";
+  "relative grid size-11 place-items-center rounded-control border border-line bg-wash text-fg-soft transition-colors duration-150 hover:bg-wash-hover hover:text-fg";
+const railActive = "!border-accent/50 !bg-accent/22 !text-fg";
 
-function RailLink({ to, icon, label, end = false }: { readonly to: string; readonly icon: IconName; readonly label: string; readonly end?: boolean }) {
-  return (
-    <NavLink to={to} end={end} aria-label={label} title={label} className={({ isActive }) => cx(railClass, isActive && railActive)}>
-      <Icon name={icon} />
-    </NavLink>
-  );
-}
+type RailProps = {
+  readonly sidebarOpen: boolean;
+  /** Null where the room list does not show (Settings). */
+  readonly onToggleSidebar: (() => void) | null;
+  readonly onSearch: () => void;
+};
 
-function RoomsButton() {
+function Rail({ sidebarOpen, onToggleSidebar, onSearch }: RailProps) {
+  const self = useSelf();
+  const unread = useUnreadTotal();
+  const transition = useViewTransition();
   const inRoom = useMatch("/rooms/:roomId") !== null;
   return (
-    <button
-      type="button"
-      popoverTarget={SWITCHER_ID}
-      aria-label="Rooms"
-      title="Rooms"
-      aria-current={inRoom ? "page" : undefined}
-      className={cx(railClass, "cursor-pointer", inRoom && railActive)}
-    >
-      <Icon name="rooms" />
-    </button>
+    <nav aria-label="Main" className="hidden w-[76px] shrink-0 flex-col items-center gap-3 border-e border-line py-[22px] md:flex">
+      <Link to="/" viewTransition={transition} aria-label="Vesper home" className="mb-3.5 rounded-[13px]">
+        <Logo />
+      </Link>
+      <RailLink to="/" icon="home" label="Home" end />
+      {onToggleSidebar === null ? (
+        <RailLink to="/rooms" icon="rooms" label="Rooms" />
+      ) : (
+        <button
+          type="button"
+          aria-label={sidebarOpen ? "Hide the room list" : "Show the room list"}
+          title={sidebarOpen ? "Hide rooms" : "Show rooms"}
+          aria-expanded={sidebarOpen}
+          aria-controls={sidebarOpen ? SIDEBAR_ID : undefined}
+          onClick={onToggleSidebar}
+          className={cx(railClass, "cursor-pointer", (sidebarOpen || inRoom) && railActive)}
+        >
+          <Icon name="rooms" />
+          {unread > 0 && !sidebarOpen ? (
+            <span className="absolute -top-1.5 -right-1.5">
+              <UnreadBadge count={unread} />
+            </span>
+          ) : null}
+        </button>
+      )}
+      <RailLink to="/people" icon="people" label="People" />
+      <button type="button" onClick={onSearch} aria-label="Search rooms and people" aria-keyshortcuts="Control+K Meta+K" title="Search (Ctrl+K)" className={cx(railClass, "cursor-pointer")}>
+        <Icon name="search" />
+      </button>
+      <div className="flex-1" />
+      <ConnectionDot />
+      <RailLink to="/settings" icon="gear" label="Settings" />
+      <NavLink to="/settings/profile" viewTransition={transition} aria-label={`Your profile, ${self.displayName}`} title="Your profile" className="rounded-full">
+        <PersonAvatar id={self.id} name={self.displayName} size={40} />
+      </NavLink>
+    </nav>
   );
 }
 
-/** A quick list of every room, from the rail or the phone tab bar. */
-function RoomSwitcher() {
-  const ref = useRef<HTMLDivElement>(null);
-  const rooms = useQuery({ queryKey: queryKeys.rooms, queryFn: api.rooms });
-  const close = () => ref.current?.hidePopover();
+function RailLink({ to, icon, label, end = false }: { readonly to: string; readonly icon: IconName; readonly label: string; readonly end?: boolean }) {
+  const transition = useViewTransition();
   return (
-    <div
-      ref={ref}
-      id={SWITCHER_ID}
-      popover="auto"
-      aria-label="Your rooms"
-      className="m-0 w-[min(100vw-1.5rem,20rem)] rounded-card border border-line-strong bg-panel/95 p-2 text-fg shadow-[var(--shadow-shell)] backdrop-blur-xl max-md:inset-x-3 max-md:top-auto max-md:bottom-[calc(76px+env(safe-area-inset-bottom))] max-md:mx-auto md:top-24 md:left-[104px]"
-    >
-      <h2 className="m-0 px-3 pt-2 pb-1.5 text-sm font-semibold text-fg-soft">Rooms</h2>
-      {rooms.data === undefined ? (
-        <p className="m-0 px-3 py-2 text-sm text-muted">{rooms.isError ? "Rooms could not load." : "Loading rooms…"}</p>
-      ) : rooms.data.length === 0 ? (
-        <p className="m-0 px-3 py-2 text-sm text-muted">No rooms yet.</p>
-      ) : (
-        <ul className="m-0 flex max-h-[60dvh] list-none flex-col overflow-y-auto p-0 scroll-quiet">
-          {rooms.data.map((room) => (
-            <li key={room.id}>
-              <NavLink
-                to={`/rooms/${room.id}`}
-                onClick={close}
-                className={({ isActive }) =>
-                  cx(
-                    "flex items-center gap-3 rounded-control px-3 py-2 text-sm text-fg no-underline hover:bg-wash-strong hover:text-white",
-                    isActive && "bg-accent/18",
-                  )
-                }
-              >
-                <Avatar id={room.id} name={room.peer?.displayName ?? room.name} size={30} shape={room.kind === "direct" ? "circle" : "square"} />
-                <span className="min-w-0 flex-1 truncate">{room.peer?.displayName ?? room.name}</span>
-                {room.callMode === "voice" || room.callMode === "video" ? (
-                  <span className="rounded-full bg-coral/16 px-2 py-0.5 text-[11px] font-semibold text-coral-soft">Live</span>
-                ) : null}
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <NavLink to={to} end={end} viewTransition={transition} aria-label={label} title={label} className={({ isActive }) => cx(railClass, isActive && railActive)}>
+      <Icon name={icon} />
+    </NavLink>
   );
 }
 
@@ -148,30 +178,37 @@ function ConnectionDot() {
   );
 }
 
-function MobileNav({ onAccount }: { readonly onAccount: () => void }) {
-  const tab = "flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-medium text-muted no-underline";
-  const active = "!text-white";
+function MobileNav() {
+  const transition = useViewTransition();
+  const unread = useUnreadTotal();
+  const tab = "relative flex flex-1 flex-col items-center gap-1 py-2 text-[11px] font-medium text-muted no-underline";
+  const active = "!text-fg";
   return (
     <nav
       aria-label="Main"
-      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-ink/92 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-dock pb-[env(safe-area-inset-bottom)] backdrop-blur-xl md:hidden"
     >
-      <NavLink to="/" end className={({ isActive }) => cx(tab, isActive && active)}>
+      <NavLink to="/" end viewTransition={transition} className={({ isActive }) => cx(tab, isActive && active)}>
         <Icon name="home" />
         Home
       </NavLink>
-      <button type="button" popoverTarget={SWITCHER_ID} className={cx(tab, "cursor-pointer bg-transparent")}>
+      <NavLink to="/rooms" end viewTransition={transition} className={({ isActive }) => cx(tab, isActive && active)}>
         <Icon name="rooms" />
         Rooms
-      </button>
-      <NavLink to="/people" className={({ isActive }) => cx(tab, isActive && active)}>
+        {unread > 0 ? (
+          <span className="absolute top-1 left-[calc(50%+6px)]">
+            <UnreadBadge count={unread} />
+          </span>
+        ) : null}
+      </NavLink>
+      <NavLink to="/people" viewTransition={transition} className={({ isActive }) => cx(tab, isActive && active)}>
         <Icon name="people" />
         People
       </NavLink>
-      <button type="button" onClick={onAccount} className={cx(tab, "cursor-pointer bg-transparent")}>
-        <Icon name="sliders" />
-        Account
-      </button>
+      <NavLink to="/settings" viewTransition={transition} className={({ isActive }) => cx(tab, isActive && active)}>
+        <Icon name="gear" />
+        Settings
+      </NavLink>
     </nav>
   );
 }

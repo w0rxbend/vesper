@@ -6,10 +6,13 @@
  *   1. LiveKit:        docker compose up -d livekit
  *   2. Vesper server:  the variables from .env.example, with a fresh VESPER_DB, then ./mill server.run
  *   3. The web app:    cd web && npm run dev
- * Then: cd web && npm run e2e
+ * Then: cd web && VESPER_E2E_DB=<the server's VESPER_DB path> npm run e2e
+ * (large-log.spec.ts seeds its messages into that file). offline.spec.ts needs a production build
+ * instead of the dev server; see its header.
  *
- * The server allows 5 registrations per client address per hour and this file registers 3
- * accounts, so a second run within the hour needs a fresh VESPER_DB.
+ * The server allows 5 registrations per client address per hour. This file registers 3 accounts
+ * and global-setup.ts the 2 shared ones, so a second run of this file within the hour needs a
+ * fresh VESPER_DB.
  */
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import type { Room } from "livekit-client";

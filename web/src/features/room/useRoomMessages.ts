@@ -1,19 +1,34 @@
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useState } from "react";
-import { attachFile, upsertMessage } from "../../app/socket.tsx";
-import { api, queryKeys, type MessagePage } from "../../lib/api/client.ts";
-import { ApiError, messageOf } from "../../lib/api/http.ts";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { reportBackground, useAccountData } from "../../app/accountData.tsx";
+import { queryKeys, type MessagePage } from "../../lib/api/client.ts";
 import type { Message } from "../../lib/api/schemas.ts";
+import type { OutboxEntry } from "../../lib/store/db.ts";
 
-const PAGE_SIZE = 50;
-
-/** The room log, oldest first, loading older pages on demand. Pages arrive newest first from the server. */
+/**
+ * The room log, oldest first. It paints from IndexedDB at once and then delta-syncs with the
+ * server in the background; older pages come from the cache first and from the server only for
+ * what is not stored. An empty page marks the start of the room.
+ */
 export function useRoomMessages(roomId: string) {
+  const data = useAccountData();
+  useEffect(() => {
+    data.openRooms.add(roomId);
+    return () => {
+      data.openRooms.delete(roomId);
+    };
+  }, [data, roomId]);
+
   const query = useInfiniteQuery({
     queryKey: queryKeys.messages(roomId),
-    queryFn: ({ pageParam, signal }) => api.messages(roomId, pageParam, signal),
+    queryFn: async ({ pageParam, signal }): Promise<MessagePage> => {
+      if (pageParam !== null) return data.sync.olderPage(roomId, pageParam, signal);
+      const first = await data.sync.firstPage(roomId);
+      if (first.fromCache) data.revalidateRoom(roomId).catch(reportBackground);
+      return first.page;
+    },
     initialPageParam: null as string | null,
-    getNextPageParam: (page: MessagePage) => (page.length < PAGE_SIZE ? undefined : (page[page.length - 1]?.id ?? undefined)),
+    getNextPageParam: (page: MessagePage) => page.at(-1)?.id,
     staleTime: 30_000,
   });
   const messages = useMemo(() => {
@@ -35,76 +50,67 @@ export type PendingSend = {
   readonly clientMessageId: string;
   readonly body: string;
   readonly files: readonly File[];
-  readonly status: "sending" | "uploading" | "failed";
+  /** queued: waiting for the connection (error says so after a failed attempt). */
+  readonly status: "queued" | "sending" | "uploading" | "failed";
   readonly error: string | null;
 };
 
+function pendingOf(entry: OutboxEntry): PendingSend {
+  return { clientMessageId: entry.clientMessageId, body: entry.body, files: entry.files, status: entry.state, error: entry.error };
+}
+
+/** This room's unsent messages from the outbox, kept current across tabs. */
+export function useOutboxEntries(roomId: string): readonly OutboxEntry[] {
+  const data = useAccountData();
+  const [entries, setEntries] = useState<readonly OutboxEntry[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      data.outbox.list(roomId).then((list) => {
+        if (alive) setEntries(list);
+      }, reportBackground);
+    };
+    load();
+    const unsubscribe = data.events.onOutboxChanged(load);
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [data, roomId]);
+  return entries;
+}
+
 /**
- * Sends messages with their files. A send shows at once as pending; it leaves the pending list
- * when the message and every upload finished. Retrying reuses the client message id, so the server
- * returns the stored row instead of writing a second one.
+ * Sends messages with their files through the outbox. A message shows at once as pending, survives
+ * a reload or going offline, and is retried with the same clientMessageId, so the server never
+ * stores it twice.
  */
 export function useSendQueue(roomId: string) {
-  const client = useQueryClient();
-  const [pending, setPending] = useState<readonly PendingSend[]>([]);
+  const data = useAccountData();
+  const entries = useOutboxEntries(roomId);
+  const pending = useMemo(() => entries.map(pendingOf), [entries]);
   const [uploadErrors, setUploadErrors] = useState<readonly string[]>([]);
 
-  const patch = useCallback((clientMessageId: string, change: Partial<PendingSend>) => {
-    setPending((current) => current.map((item) => (item.clientMessageId === clientMessageId ? { ...item, ...change } : item)));
-  }, []);
-
-  const run = useCallback(
-    async (item: PendingSend) => {
-      let message: Message;
-      try {
-        message = await api.postMessage(roomId, item.body, item.clientMessageId);
-      } catch (error) {
-        if (!(error instanceof ApiError)) throw error;
-        patch(item.clientMessageId, { status: "failed", error: messageOf(error) });
-        return;
-      }
-      upsertMessage(client, message);
-      if (item.files.length > 0) patch(item.clientMessageId, { status: "uploading" });
-      const failures: string[] = [];
-      for (const file of item.files) {
-        try {
-          attachFile(client, roomId, message.id, await api.uploadFile(roomId, message.id, file));
-        } catch (error) {
-          if (!(error instanceof ApiError)) throw error;
-          failures.push(`${file.name} did not upload: ${messageOf(error)}`);
-        }
-      }
-      setPending((current) => current.filter((entry) => entry.clientMessageId !== item.clientMessageId));
-      if (failures.length > 0) setUploadErrors(failures);
-    },
-    [client, patch, roomId],
+  useEffect(
+    () =>
+      data.events.onUploadProblems((problemRoom, problems) => {
+        if (problemRoom === roomId) setUploadErrors(problems);
+      }),
+    [data, roomId],
   );
 
   const send = useCallback(
     (body: string, files: readonly File[]) => {
-      const item: PendingSend = { clientMessageId: crypto.randomUUID(), body, files, status: "sending", error: null };
-      setPending((current) => [...current, item]);
       setUploadErrors([]);
-      void run(item);
+      data.outbox.add(roomId, body, files).catch(reportBackground);
     },
-    [run],
+    [data, roomId],
   );
+  const retry = useCallback((clientMessageId: string) => void data.outbox.retry(clientMessageId).catch(reportBackground), [data]);
+  const discard = useCallback((clientMessageId: string) => void data.outbox.discard(clientMessageId).catch(reportBackground), [data]);
+  const clearUploadErrors = useCallback(() => setUploadErrors([]), []);
 
-  const retry = useCallback(
-    (clientMessageId: string) => {
-      const item = pending.find((entry) => entry.clientMessageId === clientMessageId);
-      if (item === undefined) return;
-      patch(clientMessageId, { status: "sending", error: null });
-      void run(item);
-    },
-    [patch, pending, run],
-  );
-
-  const discard = useCallback((clientMessageId: string) => {
-    setPending((current) => current.filter((entry) => entry.clientMessageId !== clientMessageId));
-  }, []);
-
-  return { pending, uploadErrors, send, retry, discard, clearUploadErrors: () => setUploadErrors([]) };
+  return { pending, uploadErrors, send, retry, discard, clearUploadErrors };
 }
 
 /** The body sent for a message that is only files: the file names. The log hides it under the files. */
