@@ -68,24 +68,40 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
           case Some(cursor) => Right(deltaFrom(sql, roomId, cursor, decorate))
     }
 
+  /**
+   * The message, up to `Messages.AroundRadius` older and the same number newer,
+   * newest first. A missing id or a different room is the same invalid cursor
+   * as `before`. Membership is checked first, matching `page`.
+   */
+  def around[A](
+    accountId: AccountId,
+    roomId: RoomId,
+    messageId: MessageId,
+  )(decorate: (Sql, Vector[Message]) => A): Either[MessageRefusal, Around[A]] =
+    store.read { sql =>
+      if !rooms.isMember(sql, roomId, accountId) then Left(MessageRefusal.Denied)
+      else loadAround(sql, roomId, messageId).map(window => decorateAround(sql, window, decorate))
+    }
+
   private val PageLimit: Int = 50
   private val SqliteConstraint: Int = 19
   private val SqliteConstraintUnique: Int = 2067
   private val MessageColumns: String =
     "id, room_id, author_id, body, client_message_id, kind, created_at"
+  private val InsertColumns: String = MessageColumns + ", search_text"
   // Every insert takes its rowid from message_sequence, moved forward just before by
   // AdvanceSequence in the same transaction, so a rowid is never handed out twice.
   // MAX with the table's own highest rowid keeps rows inserted by hand from colliding.
   private val AdvanceSequence: String =
     "UPDATE message_sequence SET last = MAX(last, COALESCE((SELECT MAX(rowid) FROM messages), 0)) + 1"
   private val InsertPrefix: String =
-    "INSERT INTO messages(rowid, " + MessageColumns + ") VALUES ((SELECT last FROM message_sequence), "
+    "INSERT INTO messages(rowid, " + InsertColumns + ") VALUES ((SELECT last FROM message_sequence), "
   private val InsertMessage: String =
-    InsertPrefix + "?, ?, ?, ?, ?, 'text', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'text', ?, ?)"
   private val InsertCallStarted: String =
-    InsertPrefix + "?, ?, ?, ?, ?, 'call_started', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'call_started', ?, ?)"
   private val InsertCallEnded: String =
-    InsertPrefix + "?, ?, ?, ?, ?, 'call_ended', ?)"
+    InsertPrefix + "?, ?, ?, ?, ?, 'call_ended', ?, ?)"
   private val SelectAuthor: String =
     "SELECT author_id FROM messages WHERE id = ?"
   private val SelectByClient: String =
@@ -107,6 +123,14 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
   private val SelectOlder: String =
     "SELECT " + MessageColumns + " FROM messages " +
       "WHERE room_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT " + PageLimit
+  private val SelectBeforeAnchor: String =
+    "SELECT " + MessageColumns + " FROM messages " +
+      "WHERE room_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT " + (Messages.AroundRadius + 1)
+  private val SelectAfterAnchor: String =
+    "SELECT " + MessageColumns + " FROM messages " +
+      "WHERE room_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT " + (Messages.AroundRadius + 1)
+  private val SelectInRoom: String =
+    "SELECT " + MessageColumns + " FROM messages WHERE id = ? AND room_id = ?"
 
   private def insertNew(draft: TextPost, createdAt: Long): Either[MessageRefusal, Message] =
     store.transact { sql =>
@@ -168,6 +192,39 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
       case None => Left(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
       case Some(rowId) => Right(olderThan(sql, roomId, rowId))
 
+  private def loadAround(
+    sql: Sql,
+    roomId: RoomId,
+    messageId: MessageId,
+  ): Either[MessageRefusal, AroundRows] =
+    storedRowId(sql, roomId, messageId) match
+      case None => Left(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
+      case Some(rowId) => Right(messagesAround(sql, roomId, messageId, rowId))
+
+  private def messagesAround(sql: Sql, roomId: RoomId, messageId: MessageId, rowId: Long): AroundRows =
+    val older = withinRadius(rowsBefore(sql, roomId, rowId))
+    val newer = withinRadius(rowsAfter(sql, roomId, rowId))
+    val anchor = requireMessage(sql, roomId, messageId)
+    val messages = newer.kept.reverse ++ Vector(anchor) ++ older.kept
+    new AroundRows(messages, older.hasMore, newer.hasMore)
+
+  private def decorateAround[A](sql: Sql, window: AroundRows, decorate: (Sql, Vector[Message]) => A): Around[A] =
+    Around(decorate(sql, window.messages), window.hasOlder, window.hasNewer)
+
+  private def withinRadius(rows: Vector[Message]): RadiusSlice =
+    new RadiusSlice(rows.take(Messages.AroundRadius), rows.length > Messages.AroundRadius)
+
+  private def rowsBefore(sql: Sql, roomId: RoomId, rowId: Long): Vector[Message] =
+    sql.query(SelectBeforeAnchor, statement => bindOlder(statement, roomId, rowId), readPage)
+
+  private def rowsAfter(sql: Sql, roomId: RoomId, rowId: Long): Vector[Message] =
+    sql.query(SelectAfterAnchor, statement => bindOlder(statement, roomId, rowId), readPage)
+
+  private def requireMessage(sql: Sql, roomId: RoomId, messageId: MessageId): Message =
+    sql.query(SelectInRoom, statement => bindMessage(statement, messageId, roomId), readOne) match
+      case Some(message) => message
+      case None => throw IllegalStateException("Message row vanished after its rowid was read.")
+
   private def cursorOf(sql: Sql, roomId: RoomId, messageId: MessageId): Option[Cursor] =
     sql.query(SelectCursor, statement => bindMessage(statement, messageId, roomId), readCursor)
 
@@ -210,6 +267,7 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     statement.setString(4, CallMode.text(mode))
     statement.setString(5, line.clientMessageId.text)
     statement.setLong(6, createdAt)
+    statement.setString(7, SearchText.from(CallMode.text(mode)))
 
   private def bindInsert(statement: PreparedStatement, draft: TextPost, createdAt: Long): Unit =
     statement.setString(1, draft.messageId.text)
@@ -218,6 +276,7 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     statement.setString(4, draft.body)
     statement.setString(5, draft.clientMessageId.text)
     statement.setLong(6, createdAt)
+    statement.setString(7, SearchText.from(draft.body))
 
   private def bindClient(statement: PreparedStatement, draft: TextPost): Unit =
     statement.setString(1, draft.authorId.text)
@@ -295,10 +354,14 @@ final class Messages(store: Store, rooms: Rooms, onInserted: Message => Unit):
     Option(failure.getMessage).getOrElse("")
 
   private final class Cursor(val rowId: Long, val createdAt: Long)
+  private final class AroundRows(val messages: Vector[Message], val hasOlder: Boolean, val hasNewer: Boolean)
+  private final class RadiusSlice(val kept: Vector[Message], val hasMore: Boolean)
 
 object Messages:
   /** Most messages one `after` delta returns. */
   val DeltaLimit: Int = 200
+  /** Messages on each side of an `around` window, not counting the anchor. */
+  val AroundRadius: Int = 25
 
 /** One `after` delta: the decorated page, whether more newer messages wait, and ids deleted since the cursor. */
 final case class Delta[A](page: A, hasMore: Boolean, deletedIds: Vector[MessageId])

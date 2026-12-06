@@ -2,7 +2,8 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ApiError, NETWORK_ERROR } from "../api/http.ts";
 import type { Message, MessageFile } from "../api/schemas.ts";
-import { deleteAccountDb, openAccountDb, type VesperDb } from "../store/db.ts";
+import { deleteAccountDb, openAccountDb, type OutboxEntry, type VesperDb } from "../store/db.ts";
+import { FileNotHeld } from "../upload/uploadManager.ts";
 import { idbOutboxStorage, Outbox, WAITING_MESSAGE, type OutboxDeps } from "./outbox.ts";
 import { FakeLocks } from "./testing.ts";
 
@@ -30,7 +31,7 @@ class FakeServer {
     return row;
   };
 
-  readonly upload = async (_roomId: string, messageId: string, file: File): Promise<MessageFile> => {
+  readonly upload = async (_roomId: string, messageId: string, file: { readonly name: string }): Promise<MessageFile> => {
     const failure = this.failUploads.shift();
     if (failure !== undefined) throw failure;
     this.uploads.push(file.name);
@@ -210,5 +211,46 @@ describe("outbox", () => {
 
     expect(server.posts).toEqual(["60000000-0000-4000-8000-000000000001"]);
     expect(tabA.delivered.length + tabB.delivered.length).toBe(1);
+  });
+
+  it("stores attachment descriptors and posts the message before the upload finishes", async () => {
+    const server = new FakeServer();
+    const file = new File(["hello"], "note.txt", { type: "text/plain", lastModified: 1_700_000_000_000 });
+    let seen: OutboxEntry | undefined;
+    const { outbox } = makeOutbox(server, new FakeLocks(), {
+      upload: async (roomId, messageId, attachment) => {
+        const [entry] = await idbOutboxStorage(db).all();
+        seen = entry;
+        expect(server.posts).toHaveLength(1);
+        return server.upload(roomId, messageId, attachment);
+      },
+    });
+
+    await outbox.add(ROOM, "with file", [file]);
+    await outbox.drain();
+
+    expect(seen?.state).toBe("uploading");
+    expect(seen?.files[0]).toEqual({ name: "note.txt", size: 5, lastModified: 1_700_000_000_000, type: "text/plain" });
+    expect(seen?.files[0]).not.toBeInstanceOf(Blob);
+  });
+
+  it("keeps the message when the file has to be chosen again and matches that fingerprint", async () => {
+    const server = new FakeServer();
+    const { outbox } = makeOutbox(server, new FakeLocks(), {
+      upload: () => Promise.reject(new FileNotHeld()),
+    });
+    const file = new File(["hello"], "note.txt", { type: "text/plain", lastModified: 50 });
+
+    const clientMessageId = await outbox.add(ROOM, "note", [file]);
+    await outbox.drain();
+
+    expect(await outbox.matching(ROOM, file)).toBe(clientMessageId);
+    expect(await outbox.matching("00000000-0000-4000-8000-0000000000cc", file)).toBeUndefined();
+    expect(await outbox.matching(ROOM, { name: file.name, size: file.size, lastModified: 51 })).toBeUndefined();
+    const [waiting] = await outbox.list();
+    expect(waiting?.state).toBe("uploading");
+    expect(waiting?.error).toBe("Choose the same file again to resume.");
+    expect(waiting?.files[0]).not.toBeInstanceOf(Blob);
+    expect(server.posts).toEqual([clientMessageId]);
   });
 });

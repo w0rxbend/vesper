@@ -7,7 +7,8 @@ object MessageFields:
   val MaxBodyChars: Int = 8000
 
   def body(raw: String): Either[MessageRefusal, String] =
-    if raw.nonEmpty && raw.length <= MaxBodyChars then Right(raw)
+    val plain = SearchText.dropMarkers(raw)
+    if raw.length <= MaxBodyChars && plain.nonEmpty then Right(plain)
     else Left(MessageRefusal.Invalid(MessageRefusal.InvalidBody))
 
   def messageId(raw: String): Either[MessageRefusal, MessageId] =

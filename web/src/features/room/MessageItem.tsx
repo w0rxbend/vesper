@@ -3,14 +3,14 @@ import { memo } from "react";
 import { api } from "../../lib/api/client.ts";
 import { messageOf } from "../../lib/api/http.ts";
 import type { DeletionMark, Message, MessageFile, Room } from "../../lib/api/schemas.ts";
-import { fileBadge, fileHref, isPreviewable } from "../../lib/files.ts";
-import { formatBytes, formatClock } from "../../lib/format.ts";
+import { formatClock } from "../../lib/format.ts";
 import { Markdown } from "../../lib/markdown/Markdown.tsx";
 import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { cx } from "../../ui/cx.ts";
 import { Menu, type MenuItem } from "../../ui/Menu.tsx";
 import { removeMessage, setDeletionMark } from "../../app/logActions.ts";
+import { Attachment, type AttachmentModel } from "./Attachment.tsx";
 import { attachmentCaption } from "./useRoomMessages.ts";
 
 type MessageItemProps = {
@@ -81,36 +81,24 @@ function CallLine({ message, nameOf, selfId }: { readonly message: Message; read
   );
 }
 
+function readyModel(file: MessageFile): AttachmentModel {
+  return {
+    phase: "ready",
+    file: {
+      id: file.id,
+      name: file.originalName,
+      mediaType: file.mediaType,
+      byteSize: file.byteSize ?? null,
+    },
+  };
+}
+
 function FileList({ files, own }: { readonly files: readonly MessageFile[]; readonly own: boolean }) {
   return (
     <ul className={cx("m-0 flex list-none flex-col gap-1.5 p-0", own && "items-end log-compact:items-start")}>
       {files.map((file) => (
         <li key={file.id}>
-          {isPreviewable(file.mediaType) ? (
-            <a href={fileHref(file.id)} target="_blank" rel="noopener noreferrer" className="block overflow-hidden rounded-[14px] border border-line">
-              <img
-                src={fileHref(file.id)}
-                alt={file.originalName}
-                loading="lazy"
-                decoding="async"
-                className="block max-h-72 max-w-full bg-wash object-contain"
-              />
-            </a>
-          ) : (
-            <a
-              href={fileHref(file.id)}
-              download={file.originalName}
-              className="flex items-center gap-2.5 rounded-[14px] bg-wash-strong px-3 py-2.5 text-fg no-underline hover:bg-wash-hover hover:text-fg"
-            >
-              <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-accent/25 text-[11px] font-semibold text-accent-soft">
-                {fileBadge(file.originalName)}
-              </span>
-              <span className="min-w-0 text-[13px]">
-                <span className="block truncate">{file.originalName}</span>
-                {file.byteSize === undefined ? null : <span className="block text-xs text-muted">{formatBytes(file.byteSize)}</span>}
-              </span>
-            </a>
-          )}
+          <Attachment model={readyModel(file)} controls={null} />
         </li>
       ))}
     </ul>

@@ -1,11 +1,17 @@
-# Local LiveKit for Vesper development.
+# Local LiveKit and MinIO for Vesper development.
 #
 #   docker compose up -d livekit
+#   docker compose up -d minio minio-init
 #
 # Host networking is what LiveKit's deploy guide recommends: WebRTC needs the
 # UDP port range reachable without NAT rewriting. The server keys in
 # livekit.yaml must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET for the Vesper
 # server (see .env.example). Webhooks go to the Vesper server on 127.0.0.1:8080.
+#
+# This MinIO build returns 501 for PutBucketCors and rejects an
+# AbortIncompleteMultipartUpload lifecycle rule. The init container writes the
+# server-wide origin list and a 48h stale-upload expiry instead. That expiry is
+# what aborts incomplete multipart uploads after 2 days.
 services:
   livekit:
     # Pinned to the version and digest the server was tested with. Bump both together.
@@ -15,3 +21,53 @@ services:
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
     restart: unless-stopped
+
+  minio:
+    # Same digest the storage spike and the integration test use.
+    # shortcut: objects live in the container's /tmp, add a volume when they must survive recreate.
+    image: cgr.dev/chainguard/minio@sha256:7cba7a29c46ea160cf4680fec4071732fb46837c2ef403bd322cd8ed8a7c2589
+    command: ["server", "/tmp/data", "--console-address", ":9001"]
+    ports:
+      - "127.0.0.1:9000:9000"
+    environment:
+      MINIO_ROOT_USER: ${VESPER_S3_ACCESS_KEY:-vesper}
+      MINIO_ROOT_PASSWORD: ${VESPER_S3_SECRET_KEY:-vesper-local-change-me}
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:5173,http://127.0.0.1:5173
+      MINIO_API_STALE_UPLOADS_EXPIRY: 48h
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo >/dev/tcp/127.0.0.1/9000"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+
+  minio-init:
+    image: cgr.dev/chainguard/minio-client@sha256:f5b73d11fb81202911d284afc8570eb6b67b993168a60ef4e5098073438ea7b2
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: ${VESPER_S3_ACCESS_KEY:-vesper}
+      MINIO_ROOT_PASSWORD: ${VESPER_S3_SECRET_KEY:-vesper-local-change-me}
+      VESPER_S3_BUCKET: ${VESPER_S3_BUCKET:-vesper}
+    entrypoint: ["/bin/bash", "-ceu"]
+    command:
+      - |
+        if ! mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; then
+          echo "MinIO login failed" >&2
+          exit 1
+        fi
+        mc mb --ignore-existing "local/$$VESPER_S3_BUCKET" >/dev/null
+        mc admin config set local api \
+          cors_allow_origin="http://localhost:5173,http://127.0.0.1:5173" \
+          stale_uploads_expiry=48h >/dev/null
+        config=$$(mc admin config get local api)
+        case "$$config" in
+          *cors_allow_origin=http://localhost:5173,http://127.0.0.1:5173*) ;;
+          *) echo "MinIO CORS origins were not applied" >&2; exit 1 ;;
+        esac
+        case "$$config" in
+          *stale_uploads_expiry=48h*) ;;
+          *) echo "MinIO incomplete-upload expiry was not applied" >&2; exit 1 ;;
+        esac

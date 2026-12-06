@@ -125,6 +125,33 @@ export const messageFileSchema = z.object({
 });
 export type MessageFile = z.infer<typeof messageFileSchema>;
 
+export const openedUploadSchema = z.object({
+  id,
+  partSize: z.number().int().positive(),
+  partCount: z.number().int().positive(),
+});
+export type OpenedUpload = z.infer<typeof openedUploadSchema>;
+
+export const listedPartSchema = z.object({
+  number: z.number().int().positive(),
+  byteSize: z.number().int().nonnegative(),
+  etag: z.string().min(1).max(2048),
+});
+export type ListedPart = z.infer<typeof listedPartSchema>;
+
+export const listedUploadSchema = z.object({
+  id,
+  byteSize: z.number().int().nonnegative(),
+  partSize: z.number().int().positive(),
+  parts: z.array(listedPartSchema),
+});
+export type ListedUpload = z.infer<typeof listedUploadSchema>;
+
+export const signedPartsSchema = z.object({
+  parts: z.array(z.object({ number: z.number().int().positive(), url: z.string().min(1).max(16_384) })),
+});
+export type SignedParts = z.infer<typeof signedPartsSchema>;
+
 export const deletionMarkSchema = z.object({
   id,
   requesterId: id,
@@ -153,6 +180,7 @@ export const messagePageSchema = listOf("messages", messageSchema);
  * One answer of GET /api/rooms/{id}/messages. `hasMore` and `deletedIds` come with `after`
  * requests. `hasMore` is null when the server sent a bare page without it, which is how a server
  * without delta sync answers; the client then treats the page as the newest page.
+ * `hasOlder` and `hasNewer` come with `around`. Both are null on every other page.
  */
 export const messageWindowSchema = z.preprocess(
   (raw) => (Array.isArray(raw) ? { messages: raw } : raw),
@@ -160,6 +188,8 @@ export const messageWindowSchema = z.preprocess(
     messages: z.array(messageSchema).max(1000),
     hasMore: z.boolean().nullish().transform((value) => value ?? null),
     deletedIds: z.array(id).max(10_000).nullish().transform((ids) => ids ?? []),
+    hasOlder: z.boolean().nullish().transform((value) => value ?? null),
+    hasNewer: z.boolean().nullish().transform((value) => value ?? null),
   }),
 );
 export type MessageWindow = z.infer<typeof messageWindowSchema>;
@@ -243,3 +273,27 @@ export const callTicketSchema = z.object({
 export type CallTicket = z.infer<typeof callTicketSchema>;
 
 export const emptySchema = z.unknown();
+
+/** A hit from GET /api/search. `snippet` uses U+0002 and U+0003, never HTML. */
+export const messageSearchFileSchema = z.object({
+  id,
+  originalName: z.string().min(1).max(300),
+  snippet: z.string().max(2_000),
+});
+
+export const messageSearchHitSchema = z.object({
+  id,
+  room: z.object({ id, name: z.string().min(1).max(120) }),
+  author: z.object({ id, handle, displayName }),
+  createdAt: instant,
+  kind: messageKindSchema,
+  snippet: z.string().max(4_000),
+  files: z.array(messageSearchFileSchema).max(10),
+});
+export type MessageSearchHit = z.infer<typeof messageSearchHitSchema>;
+
+export const messageSearchPageSchema = z.object({
+  hits: z.array(messageSearchHitSchema).max(50),
+  hasMore: z.boolean(),
+});
+export type MessageSearchPage = z.infer<typeof messageSearchPageSchema>;

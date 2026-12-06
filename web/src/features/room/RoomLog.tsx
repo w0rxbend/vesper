@@ -1,6 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useSearchParams } from "react-router";
+import { reportBackground, useAccountData } from "../../app/accountData.tsx";
 import { removeMessage } from "../../app/logActions.ts";
 import { useViewTransition } from "../../app/motion.ts";
 import { useReadMarker } from "../../app/reading.ts";
@@ -12,8 +14,20 @@ import { cx } from "../../ui/cx.ts";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ErrorNote } from "../../ui/Notice.tsx";
-import { addedOwnSend, buildLogRows, countUnseen, dividerIndex, estimateRowHeight, isNearBottom, lastMessageRow, type LogRow } from "./logModel.ts";
+import {
+  addedOwnSend,
+  buildLogRows,
+  countUnseen,
+  dividerIndex,
+  estimateRowHeight,
+  isNearBottom,
+  lastMessageRow,
+  markerMessageId,
+  type LogRow,
+} from "./logModel.ts";
+import type { RoomMatches } from "../search/roomSearchModel.ts";
 import { MessageItem } from "./MessageItem.tsx";
+import { PendingUpload } from "./PendingUpload.tsx";
 import { useRoomMessages, type PendingSend } from "./useRoomMessages.ts";
 
 /** Within this distance of the end the log counts as "at the latest message" and follows new ones. */
@@ -30,6 +44,8 @@ type RoomLogProps = {
   readonly pending: readonly PendingSend[];
   readonly onRetry: (clientMessageId: string) => void;
   readonly onDiscard: (clientMessageId: string) => void;
+  /** Hits for the open room search. Null when search is closed. */
+  readonly matches: RoomMatches | null;
 };
 
 /** Where the read marker stood when the room opened; the "new messages" line stays there while the room is open. */
@@ -48,8 +64,10 @@ function useReadMarkerAtOpen(roomId: string): { readonly lastReadId: string | nu
  * virtualizer anchors to the end (`anchorTo: "end"`): loading older pages or deleting a message
  * above keeps the reader's row in place, and at the bottom it follows new messages.
  */
-export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: RoomLogProps) {
-  const log = useRoomMessages(room.id);
+export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard, matches }: RoomLogProps) {
+  const [params, setParams] = useSearchParams();
+  const focusId = focusParam(params);
+  const log = useRoomMessages(room.id, focusId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const smooth = useViewTransition();
   const marker = useReadMarkerAtOpen(room.id);
@@ -57,6 +75,8 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
   const [atLatest, setAtLatest] = useState(true);
   const [lastSeenKey, setLastSeenKey] = useState<string | null>(null);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = log;
+  const { hasPreviousPage, isFetchingPreviousPage, fetchPreviousPage } = log;
+  const onLiveTail = useOnLiveTail(room.id, focusId, log.messages);
 
   const divider = useMemo(() => dividerIndex(log.messages, marker.lastReadId, marker.unread, selfId), [log.messages, marker, selfId]);
   const rows = useMemo(
@@ -79,15 +99,32 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
     scrollEndThreshold: END_THRESHOLD_PX,
   });
 
-  // First paint: open at the "new messages" line when there is one, otherwise at the latest message.
+  // First paint: open on the focused message, else the "new messages" line, else the latest message.
   const placed = useRef(false);
+  const placedFocus = useRef<string | null | undefined>(undefined);
+  const scrolledMatch = useRef<string | null>(null);
+  const activeId = matches?.activeId ?? null;
+  const onMissing = matches?.onMissing;
   useLayoutEffect(() => {
-    if (placed.current || log.isPending || rows.length === 0) return;
+    if (activeId === null) {
+      scrolledMatch.current = null;
+      return;
+    }
+    if (log.isPending || scrolledMatch.current === activeId) return;
+    const index = rows.findIndex((row) => row.kind === "message" && row.message.id === activeId);
+    if (index >= 0) {
+      virtualizer.scrollToIndex(index, { align: "center" });
+      scrolledMatch.current = activeId;
+      return;
+    }
+    onMissing?.(activeId);
+  }, [activeId, log.isPending, onMissing, rows, virtualizer]);
+  useLayoutEffect(() => {
+    if (log.isPending || rows.length === 0 || placedFocus.current === focusId) return;
     placed.current = true;
-    const dividerRow = rows.findIndex((row) => row.kind === "divider");
-    if (dividerRow !== -1) virtualizer.scrollToIndex(dividerRow, { align: "start" });
-    else virtualizer.scrollToEnd();
-  }, [log.isPending, rows, virtualizer]);
+    placedFocus.current = focusId;
+    placeLog(virtualizer, rows, focusId);
+  }, [focusId, log.isPending, rows, virtualizer]);
 
   // A message this person just sent always comes into view, even when they had scrolled up.
   const previousRows = useRef(rows);
@@ -107,12 +144,23 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
   const onScroll = useCallback(() => {
     const scroller = scrollRef.current;
     if (scroller === null) return;
-    setAtLatest(isNearBottom(scroller.scrollHeight, scroller.scrollTop, scroller.clientHeight, END_THRESHOLD_PX));
-    if (placed.current && scroller.scrollTop < LOAD_OLDER_PX && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+    const nearEnd = isNearBottom(scroller.scrollHeight, scroller.scrollTop, scroller.clientHeight, END_THRESHOLD_PX);
+    setAtLatest(nearEnd);
+    if (!placed.current) return;
+    if (scroller.scrollTop < LOAD_OLDER_PX && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+    if (focusId !== null && nearEnd && hasPreviousPage && !isFetchingPreviousPage) void fetchPreviousPage();
+  }, [
+    fetchNextPage,
+    fetchPreviousPage,
+    focusId,
+    hasNextPage,
+    hasPreviousPage,
+    isFetchingNextPage,
+    isFetchingPreviousPage,
+  ]);
 
-  // The newest message is on screen while the reader is at the bottom; that moves the read marker.
-  useReadMarker(room.id, atLatest && !log.isPending ? newestId : null);
+  // The live tail's newest message moves the read marker. An island does not: the marker only moves forward.
+  useReadMarker(room.id, markerMessageId({ atLatest: atLatest && !log.isPending, newestId, onLiveTail }));
 
   // Older pages also load without a scroll event: a log shorter than the viewport cannot scroll,
   // and a wheel at the very top fires none, so a reader still near the top after a page lands
@@ -126,8 +174,20 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
     void fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage, totalSize]);
 
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!placed.current || scroller === null || focusId === null || !hasPreviousPage || isFetchingPreviousPage) return;
+    if (scroller.scrollHeight > scroller.clientHeight) return;
+    void fetchPreviousPage();
+  }, [fetchPreviousPage, focusId, hasPreviousPage, isFetchingPreviousPage, totalSize]);
+
   const unseen = atLatest ? 0 : countUnseen(rows, lastSeenKey, selfId);
+  const showJump = !log.isPending && (!atLatest || (focusId !== null && !onLiveTail));
   const jumpToLatest = () => {
+    if (focusId !== null && !onLiveTail) {
+      setParams(clearAt(params), { replace: true });
+      return;
+    }
     virtualizer.scrollToEnd({ behavior: smooth ? "smooth" : "auto" });
     scrollRef.current?.focus({ preventScroll: true });
   };
@@ -167,12 +227,18 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
             {items.map((item) => {
               const row = rows[item.index];
               if (row === undefined) return null;
+              const marked = rowMark(row, focusId, matches);
               return (
                 <li
                   key={item.key}
                   data-index={item.index}
                   ref={virtualizer.measureElement}
-                  className="absolute top-0 left-0 w-full"
+                  aria-current={marked.current ? "true" : undefined}
+                  className={cx(
+                    "absolute top-0 left-0 w-full",
+                    marked.current && "rounded-[12px] bg-accent/15",
+                    !marked.current && marked.hit && "rounded-[12px] bg-accent/10",
+                  )}
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
                   <LogRowView
@@ -192,7 +258,7 @@ export function RoomLog({ room, selfId, nameOf, pending, onRetry, onDiscard }: R
         )}
       </div>
       <LiveAnnouncer newest={newest} selfId={selfId} nameOf={nameOf} ready={!log.isPending} />
-      {!atLatest && !log.isPending ? (
+      {showJump ? (
         <button
           type="button"
           onClick={jumpToLatest}
@@ -216,6 +282,62 @@ type LogRowViewProps = {
   readonly onRetry: (clientMessageId: string) => void;
   readonly onDiscard: (clientMessageId: string) => void;
 };
+
+type RowPaint = { readonly current: boolean; readonly hit: boolean };
+
+function rowMark(row: LogRow, focusId: string | null, matches: RoomMatches | null): RowPaint {
+  if (row.kind !== "message") return { current: false, hit: false };
+  const id = row.message.id;
+  const current = id === focusId || id === matches?.activeId;
+  return { current, hit: matches !== null && matches.ids.has(id) };
+}
+
+function focusParam(params: URLSearchParams): string | null {
+  const raw = params.get("at");
+  if (raw === null || raw.length === 0) return null;
+  return raw;
+}
+
+function clearAt(params: URLSearchParams): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.delete("at");
+  return next;
+}
+
+/** The normal log is the live tail. A focused window is the tail only when it contains the sync mark. */
+function useOnLiveTail(roomId: string, focusId: string | null, messages: readonly Message[]): boolean {
+  const data = useAccountData();
+  const [syncedThrough, setSyncedThrough] = useState<string | null>(null);
+  useEffect(() => {
+    if (focusId === null) return;
+    let alive = true;
+    data.cache.meta(roomId).then((meta) => {
+      if (alive) setSyncedThrough(meta?.syncedThrough ?? null);
+    }, reportBackground);
+    return () => {
+      alive = false;
+    };
+  }, [data, focusId, messages, roomId]);
+  if (focusId === null) return true;
+  return syncedThrough !== null && messages.some((message) => message.id === syncedThrough);
+}
+
+type LogScroller = {
+  scrollToIndex: (index: number, options: { align: "center" | "start" }) => void;
+  scrollToEnd: () => void;
+};
+
+function placeLog(virtualizer: LogScroller, rows: readonly LogRow[], focusId: string | null): void {
+  if (focusId !== null) {
+    const index = rows.findIndex((row) => row.kind === "message" && row.message.id === focusId);
+    if (index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
+    else virtualizer.scrollToEnd();
+    return;
+  }
+  const dividerRow = rows.findIndex((row) => row.kind === "divider");
+  if (dividerRow !== -1) virtualizer.scrollToIndex(dividerRow, { align: "start" });
+  else virtualizer.scrollToEnd();
+}
 
 function LogRowView({ row, room, selfId, nameOf, onDelete, onRetry, onDiscard }: LogRowViewProps) {
   switch (row.kind) {
@@ -290,6 +412,36 @@ function LogSkeleton() {
   );
 }
 
+function PendingPulse(): ReactElement {
+  return (
+    <span
+      aria-hidden="true"
+      className="size-1.5 animate-pulse rounded-full bg-accent-soft motion-reduce:animate-none"
+    />
+  );
+}
+
+type FailedActionsProps = {
+  readonly item: PendingSend;
+  readonly onRetry: (id: string) => void;
+  readonly onDiscard: (id: string) => void;
+};
+
+function FailedActions({ item, onRetry, onDiscard }: FailedActionsProps): ReactElement {
+  const retry = (): void => onRetry(item.clientMessageId);
+  const discard = (): void => onDiscard(item.clientMessageId);
+  return (
+    <>
+      <button type="button" className="cursor-pointer font-semibold text-fg underline" onClick={retry}>
+        Retry
+      </button>
+      <button type="button" className="cursor-pointer text-muted underline" onClick={discard}>
+        Discard
+      </button>
+    </>
+  );
+}
+
 function PendingItem({
   item,
   onRetry,
@@ -318,20 +470,15 @@ function PendingItem({
         >
           {item.body}
         </div>
-        <div className={failed ? "flex items-center gap-2 text-xs text-coral-soft" : "flex items-center gap-1.5 text-xs text-muted"}>
-          {failed ? <Icon name="alert" size={14} /> : <span aria-hidden="true" className="size-1.5 animate-pulse rounded-full bg-accent-soft motion-reduce:animate-none" />}
-          <span role={failed ? "alert" : "status"}>{status}</span>
-          {failed ? (
-            <>
-              <button type="button" className="cursor-pointer font-semibold text-fg underline" onClick={() => onRetry(item.clientMessageId)}>
-                Retry
-              </button>
-              <button type="button" className="cursor-pointer text-muted underline" onClick={() => onDiscard(item.clientMessageId)}>
-                Discard
-              </button>
-            </>
-          ) : null}
-        </div>
+        {item.files.length > 0 ? (
+          <PendingUpload item={item} onRetry={onRetry} onDiscard={onDiscard} />
+        ) : (
+          <div className={failed ? "flex items-center gap-2 text-xs text-coral-soft" : "flex items-center gap-1.5 text-xs text-muted"}>
+            {failed ? <Icon name="alert" size={14} /> : <PendingPulse />}
+            <span role={failed ? "alert" : "status"}>{status}</span>
+            {failed ? <FailedActions item={item} onRetry={onRetry} onDiscard={onDiscard} /> : null}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -183,7 +183,8 @@ export function Composer({ roomName, onSend, dropped, onDroppedTaken, uploadErro
           <Icon name="attach" size={18} />
         </button>
         <span id={hintId} className="text-xs text-faint">
-          <span className="max-sm:hidden">Enter to send, Shift+Enter for a new line. </span>Files up to 25 MB
+          <span className="max-sm:hidden">Enter to send, Shift+Enter for a new line. </span>
+          Up to {FILES_PER_MESSAGE} files
         </span>
         <button
           type="submit"

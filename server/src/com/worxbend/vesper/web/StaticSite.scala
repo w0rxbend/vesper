@@ -19,7 +19,7 @@ import org.apache.pekko.http.scaladsl.server.Route
  * after the API, so it only sees paths the API did not answer; an unknown /api or
  * /ws path gets 404 rather than the page.
  */
-final class StaticSite(directory: Path, liveKitBrowserUrl: String):
+final class StaticSite(directory: Path, liveKitBrowserUrl: String, storageEndpoint: String):
   private val root: Path = directory.toAbsolutePath.normalize
   private val index: Path = root.resolve("index.html")
 
@@ -51,20 +51,22 @@ final class StaticSite(directory: Path, liveKitBrowserUrl: String):
    * this origin (the fonts are bundled); inline styles are allowed because LiveKit
    * and React set style attributes. `connect-src` adds the LiveKit signalling URL
    * (wss and https forms) because the browser talks to LiveKit directly. Media uses
-   * blob: URLs, and LiveKit runs its audio worklets from blob: URLs.
+   * blob: URLs, and LiveKit runs its audio worklets from blob: URLs. When object
+   * storage is configured, image, media, and connect sources also allow that origin.
    */
   private val pagePolicy: HttpHeader =
     val liveKitOrigins = StaticSite.originsOf(liveKitBrowserUrl).mkString(" ")
+    val storage = StaticSite.storageSource(storageEndpoint)
     RawHeader(
       "Content-Security-Policy",
       "default-src 'self'; " +
         "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; " +
         "script-src 'self'; " +
         "style-src 'self' 'unsafe-inline'; " +
-        "img-src 'self' data: blob:; " +
-        "media-src 'self' blob:; " +
+        "img-src 'self' data: blob:" + storage + "; " +
+        "media-src 'self' blob:" + storage + "; " +
         "font-src 'self'; " +
-        s"connect-src 'self' $liveKitOrigins; " +
+        s"connect-src 'self' $liveKitOrigins" + storage + "; " +
         "worker-src 'self' blob:",
     )
 
@@ -75,6 +77,40 @@ object StaticSite:
   private val NoCache: HttpHeader = RawHeader("Cache-Control", "no-cache")
   private val PagePermissions: HttpHeader =
     RawHeader("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self), geolocation=()")
+
+  /** A leading space plus the origin, or empty when storage is not configured. */
+  private def storageSource(endpoint: String): String =
+    originOf(endpoint) match
+      case "" => ""
+      case origin => " " + origin
+
+  private def originOf(endpoint: String): String =
+    scala.util.Try(java.net.URI.create(endpoint)).toOption.filter(isHttpOrigin).map(originText).getOrElse("")
+
+  private def isHttpOrigin(uri: java.net.URI): Boolean =
+    httpScheme(uri) && hostToken(uri) && validPort(uri.getPort)
+
+  private def httpScheme(uri: java.net.URI): Boolean =
+    val scheme = Option(uri.getScheme).getOrElse("")
+    scheme == "http" || scheme == "https"
+
+  private def hostToken(uri: java.net.URI): Boolean =
+    Option(uri.getHost).exists(host => host.nonEmpty && host.forall(isHostChar))
+
+  private def isHostChar(ch: Char): Boolean =
+    ch.isLetterOrDigit || ch == '.' || ch == '-' || ch == ':'
+
+  private def validPort(port: Int): Boolean =
+    port < 0 || (port >= 1 && port <= 65535)
+
+  private def originText(uri: java.net.URI): String =
+    Option(uri.getScheme).getOrElse("") + "://" + bracket(Option(uri.getHost).getOrElse("")) + portText(uri.getPort)
+
+  private def bracket(host: String): String =
+    if host.contains(':') then "[" + host + "]" else host
+
+  private def portText(port: Int): String =
+    if port < 0 then "" else ":" + port.toString
 
   /** `wss://lk.example.com` gives `wss://lk.example.com https://lk.example.com`. */
   private def originsOf(url: String): List[String] =

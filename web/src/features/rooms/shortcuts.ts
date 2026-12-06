@@ -4,21 +4,35 @@ import { useViewTransition } from "../../app/motion.ts";
 import { adjacentRoom, nextUnreadRoom } from "./roomListModel.ts";
 import { useOpenRoomId, useRoomOrder } from "./rooms.ts";
 
+export type KeyChord = {
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly shiftKey: boolean;
+  readonly key: string;
+};
+
+/** Ctrl/Cmd+Shift+F. Plain Ctrl/Cmd+F stays room search. */
+export function isMessageSearchChord(event: KeyChord): boolean {
+  return (event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "f";
+}
+
 /**
- * App-wide keys: Ctrl/Cmd+K opens the quick switcher; Alt+Up/Down moves to the previous or next
- * room in the list order; Alt+Shift+Up/Down to the previous or next room with unread messages.
- * Room moves are ignored while a modal dialog is open and while focus is in a control that uses
+ * App-wide keys: Ctrl/Cmd+K opens the quick switcher; Ctrl/Cmd+Shift+F searches messages;
+ * Alt+Up/Down moves to the previous or next room in the list order; Alt+Shift+Up/Down to the
+ * previous or next room with unread messages. Room moves and message search are ignored while a
+ * modal dialog is open. Room moves are also ignored while focus is in a control that uses
  * Alt+arrows itself (see ownsAltArrows).
  */
-export function useRoomShortcuts(openSwitcher: () => void): void {
+export function useRoomShortcuts(openSwitcher: () => void, openMessageSearch: () => void): void {
   const navigate = useNavigate();
   const order = useRoomOrder();
   const openRoomId = useOpenRoomId();
   const transition = useViewTransition();
   // The listener is registered once; it reads the latest values from here.
-  const latest = useRef({ order, openRoomId, transition, openSwitcher, navigate });
+  const latest = useRef({ order, openRoomId, transition, openSwitcher, openMessageSearch, navigate });
   useEffect(() => {
-    latest.current = { order, openRoomId, transition, openSwitcher, navigate };
+    latest.current = { order, openRoomId, transition, openSwitcher, openMessageSearch, navigate };
   });
 
   useEffect(() => {
@@ -27,6 +41,12 @@ export function useRoomShortcuts(openSwitcher: () => void): void {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         current.openSwitcher();
+        return;
+      }
+      if (isMessageSearchChord(event)) {
+        if (document.querySelector("dialog[open]") !== null) return;
+        event.preventDefault();
+        current.openMessageSearch();
         return;
       }
       if (!event.altKey || event.ctrlKey || event.metaKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;

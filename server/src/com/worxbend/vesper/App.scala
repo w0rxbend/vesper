@@ -37,10 +37,23 @@ import com.worxbend.vesper.contact.Bookmarks
 import com.worxbend.vesper.contact.ContactRoutes
 import com.worxbend.vesper.contact.ContactTables
 import com.worxbend.vesper.contact.Contacts
+import com.worxbend.vesper.file.BlobStore
 import com.worxbend.vesper.file.FileDisk
 import com.worxbend.vesper.file.FileRoutes
 import com.worxbend.vesper.file.FileTables
 import com.worxbend.vesper.file.Files
+import com.worxbend.vesper.file.LocalDiskBlobStore
+import com.worxbend.vesper.file.MoveReport
+import com.worxbend.vesper.file.MoveToStorage
+import com.worxbend.vesper.file.ObjectArchive
+import com.worxbend.vesper.file.PartPlan
+import com.worxbend.vesper.file.PartTargets
+import com.worxbend.vesper.file.S3BlobStore
+import com.worxbend.vesper.file.UploadCaps
+import com.worxbend.vesper.file.UploadPolicy
+import com.worxbend.vesper.file.UploadRoutes
+import com.worxbend.vesper.file.UploadTables
+import com.worxbend.vesper.file.Uploads
 import com.worxbend.vesper.http.ApiSupport
 import com.worxbend.vesper.http.RateLimits
 import com.worxbend.vesper.http.RequestGuards
@@ -64,6 +77,8 @@ import com.worxbend.vesper.room.RoomId
 import com.worxbend.vesper.room.RoomRoutes
 import com.worxbend.vesper.room.RoomTables
 import com.worxbend.vesper.room.Rooms
+import com.worxbend.vesper.search.Search
+import com.worxbend.vesper.search.SearchRoutes
 import com.worxbend.vesper.socket.RoomHub
 import com.worxbend.vesper.socket.RoomSocket
 import com.worxbend.vesper.socket.SocketServices
@@ -82,9 +97,38 @@ object App:
   private val HousekeepingEvery: FiniteDuration = 1.minute
   // Long enough to absorb a page reload without contacts seeing the account blink offline.
   private val PresenceGrace: FiniteDuration = 2.seconds
+  private val MoveReaders: Int = 1
+  private val MoveFailed: Int = 1
 
   def main(args: Array[String]): Unit =
-    listen(AppConfig.fromEnvironment(sys.env)).untilStopped()
+    if moveRequested(args) then finishMove(moveFiles(AppConfig.fromEnvironment(sys.env)))
+    else listen(AppConfig.fromEnvironment(sys.env)).untilStopped()
+
+  private def moveRequested(args: Array[String]): Boolean =
+    args.length == 1 && args(0) == "--move-files"
+
+  /** Copies disk message files into the configured bucket. Requires `VESPER_STORAGE=s3`. */
+  def moveFiles(config: AppConfig): MoveReport =
+    val objects = openMoveArchive(config)
+    try moveStoredFiles(config, objects)
+    finally objects.close()
+
+  private[vesper] def moveStoredFiles(config: AppConfig, objects: ObjectArchive): MoveReport =
+    val store = Store.open(config.database, MoveReaders)
+    try
+      createTables(store)
+      new MoveToStorage(store, FileDisk.forDatabase(config.database), objects).run()
+    finally store.close()
+
+  private def openMoveArchive(config: AppConfig): S3BlobStore =
+    config.storage match
+      case StorageConfig.S3(settings, mode) => S3BlobStore.open(settings, mode)
+      case StorageConfig.Disk(_) =>
+        throw IllegalArgumentException("VESPER_STORAGE=s3 is required to move files.")
+
+  private def finishMove(report: MoveReport): Unit =
+    System.out.println(MoveReport.text(report))
+    if report.failed.nonEmpty then sys.exit(MoveFailed)
 
   /** A local server on `port` (0 picks a free one) with the default settings. */
   def listen(database: Path, port: Int): Running =
@@ -92,23 +136,35 @@ object App:
 
   def listen(config: AppConfig): Running =
     val system = ActorSystem("vesper")
-    val store =
-      try Store.open(config.database, system.settings.config.getInt("vesper.store.reader-connections"))
-      catch
-        case failure: Exception =>
-          system.terminate()
-          throw failure
-    try
-      createTables(store)
-      warnIfCallsDisabled(system, config)
-      val route = new Wiring(config, store, system).route
-      val bound = Await.result(bind(system, config, route), StopWait)
-      system.log.info("Vesper listening on {}:{}", config.bindHost, bound.localAddress.getPort)
-      new Running(system, bound.addToCoordinatedShutdown(StopWait)(using system), store)
+    val store = openStore(system, config)
+    try started(system, store, config)
     catch
       case failure: Exception =>
-        release(system, store)
+        release(system, store, None)
         throw failure
+
+  private def openStore(system: ActorSystem, config: AppConfig): Store =
+    try Store.open(config.database, system.settings.config.getInt("vesper.store.reader-connections"))
+    catch
+      case failure: Exception =>
+        system.terminate()
+        throw failure
+
+  private def started(system: ActorSystem, store: Store, config: AppConfig): Running =
+    requireUploadMode(config)
+    createTables(store)
+    warnIfCallsDisabled(system, config)
+    val wiring = new Wiring(config, store, system)
+    try bindRunning(system, store, config, wiring)
+    catch
+      case failure: Exception =>
+        wiring.blobs.close()
+        throw failure
+
+  private def bindRunning(system: ActorSystem, store: Store, config: AppConfig, wiring: Wiring): Running =
+    val bound = Await.result(bind(system, config, wiring.route), StopWait)
+    system.log.info("Vesper listening on {}:{}", config.bindHost, bound.localAddress.getPort)
+    new Running(system, bound.addToCoordinatedShutdown(StopWait)(using system), store, wiring.blobs)
 
   private def createTables(store: Store): Unit =
     AccountTables.create(store)
@@ -117,9 +173,19 @@ object App:
     MessageTables.create(store)
     ReadMarkerTables.create(store, System.currentTimeMillis())
     FileTables.create(store)
+    UploadTables.create(store)
     DeletionTables.create(store)
     RoomTables.adoptLegacyCalls(store)
+    MessageTables.backfill(store)
+    FileTables.backfill(store)
     store.optimizeAllTables()
+
+  private def requireUploadMode(config: AppConfig): Unit =
+    config.storage match
+      case StorageConfig.Disk(UploadMode.Direct) =>
+        throw IllegalArgumentException("VESPER_UPLOAD_MODE=direct requires VESPER_STORAGE=s3.")
+      case StorageConfig.Disk(_) => ()
+      case StorageConfig.S3(_, _) => ()
 
   private def warnIfCallsDisabled(system: ActorSystem, config: AppConfig): Unit =
     if config.liveKit.credentials.isEmpty then
@@ -150,12 +216,21 @@ object App:
     // dispatcher, after their write committed, so this read blocks nothing else.
     private def membersOf(roomId: RoomId): Vector[AccountId] =
       store.read(sql => rooms.memberIds(sql, roomId))
-    private val disk = new FileDisk(FileDisk.directory(config.database))
+    private val disk = FileDisk.forDatabase(config.database)
     disk.sweepStaged()
-    private val files = new Files(store, rooms, disk)
+    val blobs: BlobStore = openBlobs()
+
+    private def openBlobs(): BlobStore =
+      config.storage match
+        case StorageConfig.Disk(_) => new LocalDiskBlobStore(disk)
+        case StorageConfig.S3(settings, mode) => S3BlobStore.open(settings, mode)
+    private val files = new Files(store, rooms, blobs)
     private val deletions = new Deletions(store, rooms, files, hub.deleted)
     private val limiter = new SignInLimiter(SignInLimiter.Defaults)
-    private val rateLimits = new RateLimits
+    private val rateLimits = new RateLimits(config.uploadBudgetBytes)
+    private val uploads = new Uploads(store, files, blobs, new UploadPolicy(rateLimits.uploadBudget, uploadCaps()))
+    private val partTargets = new PartTargets(blobs, storageMode(config.storage))
+    private val messageSearch = new Search(store, Search.StatementTimeoutMillis)
     private val roster = new CallRoster
 
     // Calls needs to tell presence about a new call; presence needs Calls to end one.
@@ -204,6 +279,7 @@ object App:
         healthRoute,
         new AccountRoutes(accounts, sessions, api, limiter, guards.clientAddress).route,
         new AccountSearchRoutes(api, search, rateLimits.searches).route,
+        new SearchRoutes(api, messageSearch, rateLimits.messageSearches).route,
         new ProfileRoutes(api, accounts, profileNotices).route,
         new SettingsRoutes(api, new Settings(store), rateLimits.settingsWrites, profileNotices).route,
         new AvatarRoutes(api, new Avatars(store), disk, rateLimits.avatarUploads).route,
@@ -213,7 +289,19 @@ object App:
         new ReadMarkerRoutes(api, new ReadMarkers(store, rooms), hub).route,
         new MessageRoutes(api, messages, files, deletions, rateLimits.posts).route,
         new DeletionRoutes(api, deletions).route,
-        new FileRoutes(api, files, disk, rateLimits.uploadBytes, file => hub.shared(file, membersOf(file.roomId))).route,
+        new FileRoutes(
+          api,
+          files,
+          blobs,
+          rateLimits.uploadBudget,
+          file => hub.shared(file, membersOf(file.roomId)),
+        ).route,
+        new UploadRoutes(
+          api,
+          uploads,
+          partTargets,
+          file => hub.shared(file, membersOf(file.roomId)),
+        ).route,
         new RoomSocket(
           api,
           new SocketServices(hub, rooms, calls, sessions, database, SessionCheckEvery),
@@ -230,7 +318,7 @@ object App:
 
     private def staticRoute: Route =
       config.webDirectory match
-        case Some(directory) => new StaticSite(directory, config.liveKit.browserUrl).route
+        case Some(directory) => new StaticSite(directory, config.liveKit.browserUrl, storageEndpoint()).route
         case None => reject
 
     private def healthRoute: Route =
@@ -248,8 +336,27 @@ object App:
         onDatabaseLogged("Expired session purge")(sessions.purgeExpired(now))
         onDatabaseLogged("Tombstone purge")(MessageTables.purgeTombstones(store, now))
         onDatabaseLogged("WAL checkpoint")(store.checkpoint())
+        onDatabaseLogged("Idle upload abort")(uploads.abortIdle(now))
       }(using system.dispatcher)
       ()
+
+    private def uploadCaps(): UploadCaps =
+      UploadCaps(config.maxFileBytes, config.accountQuotaBytes, maxPartBytes(), config.uploadIdle.toMillis)
+
+    private def maxPartBytes(): Long =
+      storageMode(config.storage) match
+        case UploadMode.Proxy => PartPlan.ProxyPartMaxBytes
+        case UploadMode.Direct => PartPlan.MaxObjectBytes
+
+    private def storageEndpoint(): String =
+      config.storage match
+        case StorageConfig.Disk(_) => ""
+        case StorageConfig.S3(settings, _) => settings.endpoint.toString
+
+    private def storageMode(storage: StorageConfig): UploadMode =
+      storage match
+        case StorageConfig.Disk(mode) => mode
+        case StorageConfig.S3(_, mode) => mode
 
     private def onDatabaseLogged(task: String)(work: => Unit): Unit =
       Future(work)(using database).failed.foreach { failure =>
@@ -262,17 +369,26 @@ object App:
   private def bind(system: ActorSystem, config: AppConfig, route: Route): Future[Http.ServerBinding] =
     Http(system).newServerAt(config.bindHost, config.port).bind(Route.toFunction(route)(using system))
 
-  private def release(system: ActorSystem, store: Store): Unit =
+  private def release(system: ActorSystem, store: Store, blobs: Option[BlobStore]): Unit =
     try
       system.terminate()
       Await.result(system.whenTerminated, StopWait)
+    finally closeResources(store, blobs)
+
+  private def closeResources(store: Store, blobs: Option[BlobStore]): Unit =
+    try blobs.foreach(_.close())
     finally store.close()
 
-  final class Running private[App] (system: ActorSystem, binding: Http.ServerBinding, store: Store):
+  final class Running private[App] (
+    system: ActorSystem,
+    binding: Http.ServerBinding,
+    store: Store,
+    blobs: BlobStore,
+  ):
     def port: Int = binding.localAddress.getPort
 
-    def stop(): Unit = release(system, store)
+    def stop(): Unit = release(system, store, Some(blobs))
 
     def untilStopped(): Unit =
       try Await.result(system.whenTerminated, Duration.Inf)
-      finally store.close()
+      finally closeResources(store, Some(blobs))

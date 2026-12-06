@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { ownsAltArrows } from "./shortcuts.ts";
+import { isMessageSearchChord, ownsAltArrows, type KeyChord } from "./shortcuts.ts";
 
 function element(html: string): Element {
   const host = document.createElement("div");
@@ -9,6 +9,26 @@ function element(html: string): Element {
   if (found === null) throw new Error("no target");
   return found;
 }
+
+function chord(event: Partial<KeyChord> & { readonly key: string }): boolean {
+  return isMessageSearchChord({
+    ctrlKey: event.ctrlKey ?? false,
+    metaKey: event.metaKey ?? false,
+    altKey: event.altKey ?? false,
+    shiftKey: event.shiftKey ?? false,
+    key: event.key,
+  });
+}
+
+describe("message search chord", () => {
+  it("is Ctrl+Shift+F or Cmd+Shift+F and not plain find", () => {
+    expect(chord({ ctrlKey: true, shiftKey: true, key: "F" })).toBe(true);
+    expect(chord({ metaKey: true, shiftKey: true, key: "f" })).toBe(true);
+    expect(chord({ ctrlKey: true, key: "f" })).toBe(false);
+    expect(chord({ ctrlKey: true, altKey: true, shiftKey: true, key: "f" })).toBe(false);
+    expect(chord({ ctrlKey: true, shiftKey: true, key: "k" })).toBe(false);
+  });
+});
 
 describe("ownsAltArrows", () => {
   it("leaves Alt+arrows to text fields, selects, and list widgets", () => {

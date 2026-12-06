@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { useViewTransition } from "../../app/motion.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { useBookmarks, useContacts, useOpenDirectRoom } from "../people/people.tsx";
 import { roomTitle } from "../rooms/roomListModel.ts";
@@ -9,13 +10,17 @@ import { useRoomOrder } from "../rooms/rooms.ts";
 import { buildSwitcher, type SwitcherItem } from "./switcherModel.ts";
 import { SwitcherPanel } from "./SwitcherPanel.tsx";
 
-type QuickSwitcherProps = { readonly open: boolean; readonly onClose: () => void };
+type QuickSwitcherProps = {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly onSearchMessages: () => void;
+};
 
 /**
  * Ctrl/Cmd+K: jump to any room, favorite, or contact. A modal <dialog>, so focus is trapped and
  * returns to where it was on close. The panel remounts on every open, starting with an empty query.
  */
-export default function QuickSwitcher({ open, onClose }: QuickSwitcherProps) {
+export default function QuickSwitcher({ open, onClose, onSearchMessages }: QuickSwitcherProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const navigate = useNavigate();
   const transition = useViewTransition();
@@ -38,15 +43,20 @@ export default function QuickSwitcher({ open, onClose }: QuickSwitcherProps) {
 
   const select = (item: SwitcherItem) => {
     onClose();
+    if (item.kind === "command") {
+      onSearchMessages();
+      return;
+    }
     if (item.kind === "room") {
       void navigate(`/rooms/${item.room.id}`, { viewTransition: transition });
-    } else if (item.directRoomId !== null) {
-      void navigate(`/rooms/${item.directRoomId}`, { viewTransition: transition });
-    } else if (item.isContact) {
-      openDirect.mutate(item.accountId);
-    } else {
-      void navigate("/people", { viewTransition: transition });
+      return;
     }
+    if (item.directRoomId !== null) {
+      void navigate(`/rooms/${item.directRoomId}`, { viewTransition: transition });
+      return;
+    }
+    if (item.isContact) openDirect.mutate(item.accountId);
+    else void navigate("/people", { viewTransition: transition });
   };
 
   return (
@@ -67,19 +77,24 @@ export default function QuickSwitcher({ open, onClose }: QuickSwitcherProps) {
           search={search}
           onSelect={select}
           onClose={onClose}
-          renderIcon={(item) =>
-            item.kind === "room" ? (
-              item.room.kind === "direct" && item.room.peer !== null ? (
-                <PersonAvatar id={item.room.peer.id} name={roomTitle(item.room)} avatarUrl={item.room.peer.avatarUrl} size={32} />
-              ) : (
-                <Avatar id={item.room.id} name={item.label} size={32} shape="square" />
-              )
-            ) : (
-              <PersonAvatar id={item.accountId} name={item.label} avatarUrl={item.avatarUrl} size={32} />
-            )
-          }
+          renderIcon={switcherIcon}
         />
       ) : null}
     </dialog>
   );
+}
+
+function switcherIcon(item: SwitcherItem): ReactNode {
+  if (item.kind === "command") return <Icon name="search" size={18} className="text-muted" />;
+  if (item.kind === "room") return roomIcon(item);
+  return <PersonAvatar id={item.accountId} name={item.label} avatarUrl={item.avatarUrl} size={32} />;
+}
+
+function roomIcon(item: Extract<SwitcherItem, { kind: "room" }>): ReactNode {
+  if (item.room.kind === "direct" && item.room.peer !== null) {
+    return (
+      <PersonAvatar id={item.room.peer.id} name={roomTitle(item.room)} avatarUrl={item.room.peer.avatarUrl} size={32} />
+    );
+  }
+  return <Avatar id={item.room.id} name={item.label} size={32} shape="square" />;
 }

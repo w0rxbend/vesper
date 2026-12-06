@@ -122,3 +122,14 @@ export function addedOwnSend(previous: readonly LogRow[], next: readonly LogRow[
 export function isNearBottom(scrollHeight: number, scrollTop: number, clientHeight: number, threshold = 120): boolean {
   return scrollHeight - scrollTop - clientHeight < threshold;
 }
+
+type MarkerInput = { readonly atLatest: boolean; readonly newestId: string | null; readonly onLiveTail: boolean };
+
+/**
+ * The id to mark read, or null. An island that is not the live tail must not move the marker:
+ * the server only moves it forward, so the unread gap would be marked read.
+ */
+export function markerMessageId(input: MarkerInput): string | null {
+  if (!input.atLatest || !input.onLiveTail || input.newestId === null) return null;
+  return input.newestId;
+}

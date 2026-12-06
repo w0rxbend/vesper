@@ -4,6 +4,9 @@ import type { Message, MessageFile } from "../lib/api/schemas.ts";
 import { isNewer, mergeFrame, type MessageCache } from "../lib/store/messageCache.ts";
 import { LOG_PAGE } from "../lib/sync/roomSync.ts";
 
+/** Null is the first page. A string pages older. `{ after }` pages toward the present. */
+type LogCursor = string | { readonly after: string } | null;
+
 /*
   The room log query holds pages read from IndexedDB, newest first. These helpers change the
   loaded pages directly so a change shows at once; whoever calls them has already written the same
@@ -11,7 +14,7 @@ import { LOG_PAGE } from "../lib/sync/roomSync.ts";
   so a later re-read from the cache agrees with what is shown.
 */
 
-export type LogData = InfiniteData<MessagePage, string | null>;
+export type LogData = InfiniteData<MessagePage, LogCursor>;
 
 function updateLog(client: QueryClient, roomId: string, change: (data: LogData) => LogData): void {
   client.setQueryData<LogData>(queryKeys.messages(roomId), (data) => (data === undefined ? data : change(data)));
@@ -50,17 +53,35 @@ export function dropFromLog(client: QueryClient, roomId: string, messageId: stri
  * stay at the top.
  */
 export async function refreshLogFromCache(client: QueryClient, cache: MessageCache, roomId: string): Promise<void> {
-  const key = queryKeys.messages(roomId);
-  const before = client.getQueryData<LogData>(key);
-  if (before === undefined) return;
-  const oldest = before.pages.flat().at(-1);
-  const rows = oldest === undefined ? await cache.newest(roomId, LOG_PAGE) : await cache.downTo(roomId, oldest);
-  const current = client.getQueryData<LogData>(key);
+  const matches = client.getQueriesData<LogData>({ queryKey: queryKeys.messages(roomId) });
+  await Promise.all(matches.map(async ([key, before]) => applyRefresh({ client, cache, roomId, key, before })));
+}
+
+type Refresh = {
+  readonly client: QueryClient;
+  readonly cache: MessageCache;
+  readonly roomId: string;
+  readonly key: readonly unknown[];
+  readonly before: LogData | undefined;
+};
+
+async function applyRefresh(request: Refresh): Promise<void> {
+  if (request.before === undefined) return;
+  const oldest = request.before.pages.flat().at(-1);
+  const rows =
+    oldest === undefined
+      ? await request.cache.newest(request.roomId, LOG_PAGE)
+      : await request.cache.downTo(request.roomId, oldest);
+  const current = request.client.getQueryData<LogData>(request.key);
   if (current === undefined) return;
   const stored = new Set(rows.map((row) => row.id));
   const newestStored = rows[0];
-  const racing = current.pages.flat().filter((row) => !stored.has(row.id) && newestStored !== undefined && isNewer(row, newestStored));
-  client.setQueryData<LogData>(key, paginate([...racing, ...rows]));
+  const racing = current.pages.flat().filter((row) => keptFrame(row, stored, newestStored));
+  request.client.setQueryData<LogData>(request.key, paginate([...racing, ...rows]));
+}
+
+function keptFrame(row: Message, stored: ReadonlySet<string>, newestStored: Message | undefined): boolean {
+  return !stored.has(row.id) && newestStored !== undefined && isNewer(row, newestStored);
 }
 
 /** Splits rows (newest first) into LOG_PAGE pages with the page params the log query would have used. */

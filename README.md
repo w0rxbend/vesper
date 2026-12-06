@@ -131,7 +131,18 @@ The server reads these environment variables when it starts. `.env.example` list
 | --- | --- | --- |
 | `VESPER_BIND` | `127.0.0.1` | Host address the HTTP server binds to. |
 | `VESPER_PORT` | `8080` | HTTP port. |
-| `VESPER_DB` | `vesper.sqlite` | Path of the SQLite database. Uploaded files are stored in a `files/` directory next to it. |
+| `VESPER_DB` | `vesper.sqlite` | Path of the SQLite database. With disk storage, uploaded files are stored in a `files/` directory next to it. |
+| `VESPER_STORAGE` | `disk` | `disk` or `s3`. With `s3`, startup checks that the bucket is reachable and writable. OCI steps are in [docs/deploy-oci.md](docs/deploy-oci.md). That page records that a live OCI check was not run. |
+| `VESPER_S3_ENDPOINT` | required when storage is `s3` | S3 API endpoint. Unset `s3` settings refuse startup by variable name and do not call the endpoint. |
+| `VESPER_S3_REGION` | required when storage is `s3` | Region sent on each storage request. |
+| `VESPER_S3_BUCKET` | required when storage is `s3` | Bucket name. |
+| `VESPER_S3_ACCESS_KEY` | required when storage is `s3` | Storage access key. Never logged and never sent to the browser. |
+| `VESPER_S3_SECRET_KEY` | required when storage is `s3` | Storage secret key. Never logged and never sent to the browser. |
+| `VESPER_S3_PATH_STYLE` | required when storage is `s3` | `true` or `false`. Path-style access puts the bucket in the URL path. |
+| `VESPER_UPLOAD_MODE` | `proxy` | `proxy` sends upload parts through this server. `direct` gives the browser a presigned PUT. `direct` requires `s3`. |
+| `VESPER_MAX_FILE_BYTES` | `0` | Largest file a session may declare, in bytes. `0` means no cap beyond storage. |
+| `VESPER_ACCOUNT_QUOTA_BYTES` | `0` | Bytes one account may have in attached files plus open upload sessions. `0` means no account cap. |
+| `VESPER_UPLOAD_BUDGET_BYTES` | 10 GiB | Bytes one account may upload per day. A session is charged its full declared size when it opens, so this default fits one 10 GiB file. `0` means no daily cap. |
 | `VESPER_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins that may open the socket and send state-changing requests. Include the origin that serves the web app. |
 | `VESPER_SECURE_COOKIE` | `false` | Set to `true` when the site is served over HTTPS. The session cookie then becomes `__Host-vesper_session` with `Secure`, HSTS is sent, and the server refuses to start with the development LiveKit secret or any secret shorter than 32 characters. |
 | `VESPER_TRUST_PROXY` | `false` | Set to `true` only behind a reverse proxy you control. Rate limits then use the last `X-Forwarded-For` hop as the client address. |

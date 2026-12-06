@@ -1,8 +1,12 @@
 package com.worxbend.vesper.http
 
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
 import java.net.http.HttpRequest
 import java.net.http.WebSocketHandshakeException
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -68,21 +72,9 @@ class HardeningTests extends munit.FunSuite:
   test("a JSON body over 64 KiB is 413"):
     TestKit.withServer: server =>
       val ada = server.register("ada")
-      val big = ujson.Obj("name" -> ("x" * (70 * 1024))).render()
-      // The server answers from Content-Length and closes without reading the body.
-      // Sent at once, the body can arrive after that close and reset the connection
-      // before the 413 is read. With 100-continue the client waits for the answer.
-      val response = server.send(
-        server
-          .request("/api/rooms")
-          .header("cookie", "vesper_session=" + ada.cookie)
-          .header("content-type", "application/json")
-          .header("origin", TestKit.AllowedOrigin)
-          .expectContinue(true)
-          .POST(HttpRequest.BodyPublishers.ofString(big))
-          .build(),
-      )
-      assertEquals(response.statusCode(), 413)
+      // The cap is the Content-Length. Bytes sent after the close reset the socket
+      // before the 413 is read, so this request declares the length and sends none.
+      assertEquals(statusOfUnsentBody(server.port, ada.cookie), 413)
 
   test("every response carries the security headers and API answers are not cached"):
     TestKit.withServer: server =>
@@ -216,6 +208,45 @@ class HardeningTests extends munit.FunSuite:
       assert(cookie.contains("Secure"), cookie)
       assert(cookie.contains("HttpOnly"), cookie)
       assert(cookie.contains("Path=/"), cookie)
+
+  private val OversizedBodyBytes: Int = 70 * 1024
+  private val SocketWaitMillis: Int = 5_000
+
+  /** Status from a JSON POST whose Content-Length is over the cap and whose body is never sent. */
+  private def statusOfUnsentBody(port: Int, cookie: String): Int =
+    val socket = new Socket()
+    try
+      socket.connect(new InetSocketAddress("127.0.0.1", port), SocketWaitMillis)
+      socket.setSoTimeout(SocketWaitMillis)
+      val out = socket.getOutputStream
+      out.write(unsentBodyHead(port, cookie))
+      out.flush()
+      httpStatus(readAsciiLine(socket.getInputStream))
+    finally socket.close()
+
+  private def unsentBodyHead(port: Int, cookie: String): Array[Byte] =
+    val request =
+      s"POST /api/rooms HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
+        "Content-Type: application/json\r\n" +
+        s"Content-Length: $OversizedBodyBytes\r\n" +
+        s"Cookie: vesper_session=$cookie\r\n" +
+        s"Origin: ${TestKit.AllowedOrigin}\r\n" +
+        "Connection: close\r\n\r\n"
+    request.getBytes(StandardCharsets.US_ASCII)
+
+  private def readAsciiLine(input: InputStream): String =
+    Iterator
+      .continually(input.read())
+      .takeWhile(byte => byte >= 0 && byte != '\n')
+      .filterNot(_ == '\r')
+      .map(_.toChar)
+      .mkString
+
+  private def httpStatus(statusLine: String): Int =
+    val code = statusLine.split(' ').lift(1).flatMap(_.toIntOption)
+    code match
+      case Some(status) => status
+      case None => fail(s"no status line: $statusLine")
 
   private def signIn(server: TestKit.Server, email: String, password: String, address: String) =
     server.send(

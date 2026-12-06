@@ -1,18 +1,13 @@
 package com.worxbend.vesper.profile
 
-import java.nio.file.OpenOption
-import java.nio.file.Path
-import java.nio.file.StandardOpenOption.CREATE
-import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
-import java.nio.file.StandardOpenOption.WRITE
 import java.util.UUID
 
 import org.apache.pekko.http.scaladsl.model.ContentType
 import org.apache.pekko.http.scaladsl.model.EntityStreamSizeException
-import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.HttpHeader
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.MediaTypes
+import org.apache.pekko.http.scaladsl.model.ResponseEntity
 import org.apache.pekko.http.scaladsl.model.StatusCodes
 import org.apache.pekko.http.scaladsl.model.headers.RawHeader
 import org.apache.pekko.http.scaladsl.server.Directives.*
@@ -21,7 +16,6 @@ import org.apache.pekko.http.scaladsl.server.PathMatchers
 import org.apache.pekko.http.scaladsl.server.RequestContext
 import org.apache.pekko.http.scaladsl.server.Route
 import org.apache.pekko.stream.IOResult
-import org.apache.pekko.stream.scaladsl.FileIO
 import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.util.ByteString
 
@@ -94,7 +88,7 @@ final class AvatarRoutes(api: ApiSupport, avatars: Avatars, disk: FileDisk, uplo
         api.completeOnDatabase(afterWrite(accountId, fileId, finished))
 
   private def writeStaged(fileId: FileId, bytes: Source[ByteString, Any], context: RequestContext) =
-    bytes.runWith(FileIO.toPath(disk.stagingPath(fileId), WriteOptions))(using context.materializer)
+    disk.writeStaged(fileId, bytes)(using context.materializer)
 
   private def afterWrite(accountId: AccountId, fileId: FileId, finished: Try[IOResult]): HttpResponse =
     finished.flatMap(_.status) match
@@ -134,16 +128,12 @@ final class AvatarRoutes(api: ApiSupport, avatars: Avatars, disk: FileDisk, uplo
         val cacheHeaders = List(RawHeader("ETag", tag), CachePrivateDay)
         if ifNoneMatch.exists(matches(_, tag)) then HttpResponse(StatusCodes.NotModified, cacheHeaders)
         else
-          disk.published(FileId(avatar.fileId)) match
+          disk.publishedEntity(FileId(avatar.fileId), contentType(avatar.mediaType), ChunkBytes) match
             case None => notFound
-            case Some(path) => image(avatar, path, cacheHeaders)
+            case Some(entity) => image(entity, cacheHeaders)
 
-  private def image(avatar: StoredAvatar, path: Path, cacheHeaders: List[HttpHeader]): HttpResponse =
-    HttpResponse(
-      StatusCodes.OK,
-      SandboxPolicy :: cacheHeaders,
-      HttpEntity.fromPath(contentType(avatar.mediaType), path, ChunkBytes),
-    )
+  private def image(entity: ResponseEntity, cacheHeaders: List[HttpHeader]): HttpResponse =
+    HttpResponse(StatusCodes.OK, SandboxPolicy :: cacheHeaders, entity)
 
   // If-None-Match may list several tags, weak or strong, or "*".
   private def matches(header: String, tag: String): Boolean =
@@ -181,7 +171,6 @@ final class AvatarRoutes(api: ApiSupport, avatars: Avatars, disk: FileDisk, uplo
   private val UnsupportedMessage: String = "An avatar must be a PNG, JPEG or WebP image."
   private val FieldName: String = "file"
   private val ChunkBytes: Int = 8192
-  private val WriteOptions: Set[OpenOption] = Set(CREATE, WRITE, TRUNCATE_EXISTING)
   private val CachePrivateDay: RawHeader = RawHeader("Cache-Control", "private, max-age=86400")
   private val SandboxPolicy: RawHeader = RawHeader("Content-Security-Policy", "sandbox; default-src 'none'")
 

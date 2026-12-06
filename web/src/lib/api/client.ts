@@ -1,4 +1,4 @@
-import { request } from "./http.ts";
+import { ApiError, NETWORK_ERROR, request } from "./http.ts";
 import {
   accountSchema,
   bookmarkListSchema,
@@ -12,21 +12,35 @@ import {
   inviteSchema,
   messageFileSchema,
   messageSchema,
+  messageSearchPageSchema,
   messageWindowSchema,
+  openedUploadSchema,
+  listedUploadSchema,
   roomListSchema,
   roomSchema,
   searchHitsSchema,
+  signedPartsSchema,
   type AccountStatus,
   type Message,
   type LiveMode,
 } from "./schemas.ts";
+import type { MessageSearch } from "../search/parseQuery.ts";
 import { savedSettingsSchema, versionedSettingsSchema, type Settings } from "../settings/schema.ts";
 
 // One function per server endpoint. Ids are encoded into paths; bodies are JSON.
 
 const segment = encodeURIComponent;
 
-export type MessageCursor = Readonly<{ before: string } | { after: string } | Record<string, never>>;
+function messageQuery(cursor: MessageCursor): string {
+  if ("before" in cursor) return `?before=${segment(cursor.before)}`;
+  if ("after" in cursor) return `?after=${segment(cursor.after)}`;
+  if ("around" in cursor) return `?around=${segment(cursor.around)}`;
+  return "";
+}
+
+export type MessageCursor = Readonly<
+  { before: string } | { after: string } | { around: string } | Record<string, never>
+>;
 
 export type ProfileChange = Readonly<
   Partial<{ displayName: string; statusText: string; status: AccountStatus; accent: string }>
@@ -99,11 +113,11 @@ export const api = {
   /**
    * One window of the log. With no cursor: the newest page, newest first. With `before`: the page
    * older than that message, newest first. With `after`: up to 200 newer messages, oldest first,
-   * with `hasMore` and the ids deleted since (delta sync).
+   * with `hasMore` and the ids deleted since (delta sync). With `around`: 25 before, the message,
+   * and 25 after, newest first, with `hasOlder` and `hasNewer`.
    */
   messages: (roomId: string, cursor: MessageCursor, signal?: AbortSignal) => {
-    const query = "before" in cursor ? `?before=${segment(cursor.before)}` : "after" in cursor ? `?after=${segment(cursor.after)}` : "";
-    return request(`/api/rooms/${segment(roomId)}/messages${query}`, messageWindowSchema, { signal });
+    return request(`/api/rooms/${segment(roomId)}/messages${messageQuery(cursor)}`, messageWindowSchema, { signal });
   },
   /** Moves the read marker forward to `messageId`; the server ignores an older one. */
   markRead: (roomId: string, messageId: string) =>
@@ -121,8 +135,28 @@ export const api = {
       form,
     });
   },
+  openUpload: (body: UploadOpen, signal: AbortSignal) =>
+    request("/api/uploads", openedUploadSchema, { method: "POST", json: body, signal }),
+  listUpload: (uploadId: string, signal: AbortSignal) =>
+    request(`/api/uploads/${segment(uploadId)}`, listedUploadSchema, { signal }),
+  signParts: (uploadId: string, numbers: readonly number[], signal: AbortSignal) =>
+    request(`/api/uploads/${segment(uploadId)}/parts`, signedPartsSchema, {
+      method: "POST",
+      json: { numbers },
+      signal,
+    }),
+  completeUpload: (uploadId: string, messageId: string, signal: AbortSignal) =>
+    request(`/api/uploads/${segment(uploadId)}/complete`, messageFileSchema, {
+      method: "POST",
+      json: { messageId },
+      signal,
+    }),
+  abortUpload: (uploadId: string) => request(`/api/uploads/${segment(uploadId)}`, emptySchema, { method: "DELETE" }),
   deleteMessage: (messageId: string) =>
     request(`/api/messages/${segment(messageId)}`, emptySchema, { method: "DELETE" }),
+  /** Messages in the caller's rooms. `q` is plain words; the server builds the FTS expression. */
+  searchMessages: (query: MessageSearch, signal?: AbortSignal) =>
+    request(messageSearchPath(query), messageSearchPageSchema, { signal }),
   requestDeletion: (messageId: string) =>
     request(`/api/messages/${segment(messageId)}/deletion-request`, deletionMarkSchema, { method: "POST" }),
   acceptDeletion: (requestId: string) =>
@@ -152,7 +186,61 @@ export const queryKeys = {
   invites: ["invites"] as const,
   settings: ["settings"] as const,
   search: (query: string) => ["search", query] as const,
+  messageSearch: (roomId: string, request: MessageSearch | null) => ["message-search", roomId, request] as const,
+  /** All-rooms message search. Not `search`, which is the people directory. */
+  messageSearchAll: (request: MessageSearch | null) => ["message-search-all", request] as const,
 };
+
+function messageSearchPath(query: MessageSearch): string {
+  const params = new URLSearchParams();
+  params.set("q", query.q);
+  setParam(params, "roomId", query.roomId);
+  setParam(params, "authorId", query.authorId);
+  if (query.hasFile) params.set("has", "file");
+  setParam(params, "before", query.before);
+  setParam(params, "after", query.after);
+  if (query.sort !== "relevance") params.set("sort", query.sort);
+  if (query.offset !== 0) params.set("offset", String(query.offset));
+  return `/api/search?${params.toString()}`;
+}
+
+function setParam(params: URLSearchParams, key: string, value: string | number | null): void {
+  if (value !== null) params.set(key, String(value));
+}
+
+export type UploadOpen = {
+  readonly roomId: string;
+  readonly name: string;
+  readonly byteSize: number;
+  readonly mediaType: string;
+};
+
+/**
+ * Puts one part. A leading-slash URL is this server (send the session cookie). Any other URL is a
+ * presigned storage URL: do not send the cookie, do not log the URL, and do not leak it as a referrer.
+ */
+export async function putUploadPart(url: string, body: Blob, signal: AbortSignal): Promise<void> {
+  const response = await fetch(url, {
+    method: "PUT",
+    body,
+    credentials: url.startsWith("/") ? "same-origin" : "omit",
+    referrerPolicy: "no-referrer",
+    cache: "no-store",
+    signal,
+  }).catch((error: unknown) => {
+    if (isAbortError(error)) throw error;
+    if (error instanceof TypeError) {
+      throw new ApiError(0, NETWORK_ERROR, "Could not reach the server. Check your connection.");
+    }
+    throw error;
+  });
+  if (!response.ok) throw new ApiError(response.status, `http_${response.status}`, "A part of the upload failed.");
+  await response.body?.cancel();
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
+}
 
 /** One page of a loaded log, newest first, as the room log query holds it. */
 export type MessagePage = readonly Message[];

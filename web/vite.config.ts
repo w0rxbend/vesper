@@ -13,12 +13,20 @@ const liveKitOrigins =
   process.env.VESPER_LIVEKIT_ORIGINS ??
   "ws://127.0.0.1:7880 http://127.0.0.1:7880 ws://localhost:7880 http://localhost:7880";
 
+// Set when VESPER_STORAGE=s3 so images, media, and uploads can use the bucket origin.
+function storageSource(): string {
+  const origin = (process.env.VESPER_STORAGE_ORIGIN ?? "").trim();
+  if (!/^https?:\/\/[A-Za-z0-9._:-]+(?::\d+)?$/.test(origin)) return "";
+  return ` ${origin}`;
+}
+
 // The React refresh preamble is an inline module script in dev only, so dev allows it by nonce.
 const devNonce = "vesper-dev-refresh";
 
 function securityHeaders(dev: boolean): Record<string, string> {
   const scriptSource = dev ? `script-src 'self' 'nonce-${devNonce}'` : "script-src 'self'";
   const devSockets = dev ? " ws://127.0.0.1:5173 ws://localhost:5173" : "";
+  const storage = storageSource();
   return {
     "Content-Security-Policy": [
       "default-src 'self'",
@@ -29,10 +37,10 @@ function securityHeaders(dev: boolean): Record<string, string> {
       scriptSource,
       // LiveKit and React set inline style attributes on video and layout elements.
       "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data: blob:",
-      "media-src 'self' blob:",
+      `img-src 'self' data: blob:${storage}`,
+      `media-src 'self' blob:${storage}`,
       "font-src 'self'",
-      `connect-src 'self'${devSockets} ${liveKitOrigins}`,
+      `connect-src 'self'${devSockets} ${liveKitOrigins}${storage}`,
       // The service worker runs from this origin; LiveKit runs its audio worklets from blob: URLs.
       "worker-src 'self' blob:",
       "manifest-src 'self'",

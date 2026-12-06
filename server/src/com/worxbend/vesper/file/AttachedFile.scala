@@ -7,4 +7,5 @@ final case class AttachedFile(
   id: FileId,
   originalName: String,
   mediaType: String,
+  byteSize: Long,
 )

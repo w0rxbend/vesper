@@ -2,6 +2,13 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import { z } from "zod";
 import { api, queryKeys } from "../lib/api/client.ts";
+import {
+  idbUploadStore,
+  PART_ATTEMPTS,
+  uploadClient,
+  UploadManager,
+  waitForPart,
+} from "../lib/upload/uploadManager.ts";
 import { ApiError } from "../lib/api/http.ts";
 import type { Account, Message, MessageFile } from "../lib/api/schemas.ts";
 import { DEFAULT_SETTINGS, versionedSettingsSchema, type VersionedSettings } from "../lib/settings/schema.ts";
@@ -33,6 +40,8 @@ export type AccountData = {
   readonly cache: MessageCache;
   readonly sync: RoomSync;
   readonly outbox: Outbox;
+  /** Chunked uploads. Lives here, not on the room screen, so changing rooms does not stop them. */
+  readonly uploads: UploadManager;
   readonly settings: SettingsStore;
   readonly channel: Channel;
   readonly locks: LockRunner;
@@ -117,12 +126,25 @@ async function openAccountDataNow(accountId: string, client: QueryClient): Promi
     onError: reportBackground,
   });
 
+  const uploads = new UploadManager({
+    store: idbUploadStore(db),
+    client: uploadClient,
+    wait: waitForPart,
+    random: Math.random,
+    partAttempts: PART_ATTEMPTS,
+  });
   const outbox = new Outbox({
     storage: idbOutboxStorage(db),
     locks,
     lockName: `vesper-outbox-${accountId}`,
     post: api.postMessage,
-    upload: api.uploadFile,
+    holdFiles: (roomId, files) => {
+      for (const file of files) uploads.hold(roomId, file);
+    },
+    upload: (roomId, messageId, attachment) => uploads.transfer(roomId, messageId, attachment),
+    cancelUploads: async (roomId, files) => {
+      for (const file of files) await uploads.cancel(roomId, file);
+    },
     delivered: async (message: Message) => {
       await cache.write(message.roomId, { upserts: [message], authoritative: true });
       putInLog(client, message);
@@ -180,6 +202,7 @@ async function openAccountDataNow(accountId: string, client: QueryClient): Promi
     cache,
     sync,
     outbox,
+    uploads,
     settings,
     channel,
     locks,
@@ -205,6 +228,7 @@ async function openAccountDataNow(accountId: string, client: QueryClient): Promi
       stopPersisting();
       stopListening();
       outbox.stop();
+      uploads.stop();
       settings.stop();
       channel.close();
       db.close();

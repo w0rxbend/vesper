@@ -29,8 +29,14 @@ function message(n: number, change: Partial<Message> = {}): Message {
 
 const idOf = (n: number) => message(n).id;
 const numbers = (page: readonly Message[]) => page.map((row) => row.createdAt);
+/** Same radius the server uses for `around`: 25 before, the row, 25 after. */
+const AROUND_RADIUS = 25;
 
-/** A fake server holding `log` (oldest first) that answers the three cursor forms like the real one. */
+function listed(messages: Message[], hasMore: boolean | null, deletedIds: string[]): MessageWindow {
+  return { messages, hasMore, deletedIds, hasOlder: null, hasNewer: null };
+}
+
+/** A fake server holding `log` (oldest first) that answers the cursor forms like the real one. */
 class FakeServer {
   log: Message[] = [];
   deleted: { id: string; at: number }[] = [];
@@ -40,20 +46,39 @@ class FakeServer {
 
   readonly fetch = async (_roomId: string, cursor: MessageCursor): Promise<MessageWindow> => {
     this.requests.push(cursor);
-    if ("after" in cursor && this.deltaSupported) {
-      const index = this.log.findIndex((row) => row.id === cursor.after);
-      const anchor = this.log[index];
-      if (anchor === undefined) throw new ApiError(400, "invalid", "unknown message");
-      const newer = this.log.slice(index + 1);
-      const deletedIds = this.deleted.filter((tomb) => tomb.at > (anchor.createdAt ?? 0)).map((tomb) => tomb.id);
-      return { messages: newer.slice(0, this.deltaLimit), hasMore: newer.length > this.deltaLimit, deletedIds };
-    }
-    if ("before" in cursor) {
-      const index = this.log.findIndex((row) => row.id === cursor.before);
-      return { messages: this.log.slice(Math.max(0, index - SERVER_PAGE), index).reverse(), hasMore: null, deletedIds: [] };
-    }
-    return { messages: this.log.slice(-SERVER_PAGE).reverse(), hasMore: null, deletedIds: [] };
+    if ("around" in cursor) return this.around(cursor.around);
+    if ("after" in cursor && this.deltaSupported) return this.after(cursor.after);
+    if ("before" in cursor) return this.before(cursor.before);
+    return listed(this.log.slice(-SERVER_PAGE).reverse(), null, []);
   };
+
+  private around(messageId: string): MessageWindow {
+    const index = this.log.findIndex((row) => row.id === messageId);
+    if (index < 0) throw new ApiError(400, "invalid", "unknown message");
+    const start = Math.max(0, index - AROUND_RADIUS);
+    const end = Math.min(this.log.length, index + AROUND_RADIUS + 1);
+    return {
+      messages: this.log.slice(start, end).reverse(),
+      hasMore: null,
+      deletedIds: [],
+      hasOlder: start > 0,
+      hasNewer: end < this.log.length,
+    };
+  }
+
+  private after(messageId: string): MessageWindow {
+    const index = this.log.findIndex((row) => row.id === messageId);
+    const anchor = this.log[index];
+    if (anchor === undefined) throw new ApiError(400, "invalid", "unknown message");
+    const newer = this.log.slice(index + 1);
+    const deletedIds = this.deleted.filter((tomb) => tomb.at > (anchor.createdAt ?? 0)).map((tomb) => tomb.id);
+    return listed(newer.slice(0, this.deltaLimit), newer.length > this.deltaLimit, deletedIds);
+  }
+
+  private before(messageId: string): MessageWindow {
+    const index = this.log.findIndex((row) => row.id === messageId);
+    return listed(this.log.slice(Math.max(0, index - SERVER_PAGE), index).reverse(), null, []);
+  }
 
   write(...ns: number[]): void {
     this.log.push(...ns.map((n) => message(n)));
@@ -232,6 +257,67 @@ describe("older pages", () => {
 
     expect(page).toEqual([]);
     expect(server.requests.length).toBe(requests);
+  });
+});
+
+describe("history islands", () => {
+  it("stores an around window apart from the tail and merges them when a newer page touches both", async () => {
+    const { server, cache, sync } = setup();
+    server.write(...range(1, 300));
+    await sync.sync(ROOM);
+
+    const window = await sync.openAround(ROOM, idOf(50));
+
+    expect(numbers(window)).toEqual(range(25, 75).reverse());
+    expect(numbers(await cache.newest(ROOM, 5))).toEqual([300, 299, 298, 297, 296]);
+    const older = await cache.olderThan(ROOM, idOf(260), 1000);
+    expect(numbers(older ?? []).at(-1)).toBe(251);
+    expect(older?.some((row) => row.createdAt === 75)).toBe(false);
+
+    await sync.newerPage(ROOM, idOf(75));
+
+    const stored = await cache.newest(ROOM, 1000);
+    const storedIds = stored.map((row) => row.id);
+    expect(new Set(storedIds).size).toBe(storedIds.length);
+    expect(stored).toHaveLength(276);
+    expect(numbers(stored)[0]).toBe(300);
+    expect(numbers(stored).at(-1)).toBe(25);
+  });
+
+  it("keeps delta sync on the live tail while an island is stored", async () => {
+    const { server, cache, sync } = setup();
+    server.write(...range(1, 300));
+    await sync.sync(ROOM);
+    await sync.openAround(ROOM, idOf(50));
+    server.write(301, 302);
+
+    await sync.sync(ROOM);
+
+    expect(server.requests.at(-1)).toEqual({ after: idOf(300) });
+    expect(numbers(await cache.newest(ROOM, 4))).toEqual([302, 301, 300, 299]);
+    const again = await sync.openAround(ROOM, idOf(50));
+    expect(again.some((row) => row.id === idOf(50))).toBe(true);
+    expect(server.requests.filter((cursor) => "around" in cursor)).toHaveLength(1);
+  });
+
+  it("keeps an around island inside the room cap and drops oldest tail rows instead", async () => {
+    const { server, cache, sync } = setup({ perRoom: 80, total: 10_000 });
+    server.write(...range(1, 200));
+    await sync.sync(ROOM);
+    await sync.openAround(ROOM, idOf(40));
+
+    const older = await cache.olderThan(ROOM, idOf(40), 1000);
+    const newer = await cache.newerThan(ROOM, idOf(40), 1000);
+    const tail = await cache.newest(ROOM, 1000);
+    const islandIds = new Set([idOf(40), ...(older ?? []).map((row) => row.id), ...(newer ?? []).map((row) => row.id)]);
+    const tailIds = new Set(tail.map((row) => row.id));
+    expect(islandIds.size + tailIds.size).toBe(80);
+    expect([...islandIds].some((id) => tailIds.has(id))).toBe(false);
+    expect(numbers(tail)[0]).toBe(200);
+    expect(islandIds.has(idOf(40))).toBe(true);
+
+    await sync.openAround(ROOM, idOf(40));
+    expect(server.requests.filter((cursor) => "around" in cursor)).toHaveLength(1);
   });
 });
 

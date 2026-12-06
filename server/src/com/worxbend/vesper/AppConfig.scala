@@ -18,6 +18,11 @@ final case class AppConfig(
   webDirectory: Option[Path],
   liveKit: LiveKitConfig,
   callTiming: CallTiming,
+  storage: StorageConfig,
+  maxFileBytes: Long,
+  accountQuotaBytes: Long,
+  uploadBudgetBytes: Long,
+  uploadIdle: FiniteDuration,
 )
 
 /**
@@ -49,6 +54,9 @@ object AppConfig:
   val DevLiveKitSecret: String = "vesper-dev-secret-change-me-0123456789abcdef"
   val MinLiveKitSecretLength: Int = 32
 
+  /** One declared 10 GiB session must open. `Uploads.charge` spends that whole size. */
+  val DefaultUploadBudgetBytes: Long = 10L * 1024L * 1024L * 1024L
+
   /** Settings for a local run or a test: loopback, given database, no LiveKit credentials. */
   def local(database: Path): AppConfig =
     AppConfig(
@@ -61,11 +69,16 @@ object AppConfig:
       webDirectory = None,
       liveKit = LiveKitConfig(DefaultLiveKitUrl, apiUrlFor(DefaultLiveKitUrl), None),
       callTiming = CallTiming.Default,
+      storage = StorageConfig.Disk(UploadMode.Proxy),
+      maxFileBytes = 0L,
+      accountQuotaBytes = 0L,
+      uploadBudgetBytes = DefaultUploadBudgetBytes,
+      uploadIdle = 24.hours,
     )
 
   /** Reads the variables documented in tasks/rebuild-spec.md. Fails fast on malformed values. */
   def fromEnvironment(env: Map[String, String]): AppConfig =
-    def text(name: String): Option[String] = env.get(name).map(_.trim).filter(_.nonEmpty)
+    def text(name: String): Option[String] = optional(env, name)
     val browserUrl = text("LIVEKIT_URL").getOrElse(DefaultLiveKitUrl)
     val config = AppConfig(
       bindHost = text("VESPER_BIND").getOrElse("127.0.0.1"),
@@ -81,6 +94,15 @@ object AppConfig:
         credentials = credentials(text("LIVEKIT_API_KEY"), text("LIVEKIT_API_SECRET")),
       ),
       callTiming = CallTiming.Default,
+      storage = storageConfig(env),
+      maxFileBytes = parseBytes("VESPER_MAX_FILE_BYTES", text("VESPER_MAX_FILE_BYTES"), 0L),
+      accountQuotaBytes = parseBytes("VESPER_ACCOUNT_QUOTA_BYTES", text("VESPER_ACCOUNT_QUOTA_BYTES"), 0L),
+      uploadBudgetBytes = parseBytes(
+        "VESPER_UPLOAD_BUDGET_BYTES",
+        text("VESPER_UPLOAD_BUDGET_BYTES"),
+        DefaultUploadBudgetBytes,
+      ),
+      uploadIdle = 24.hours,
     )
     requireProductionSecret(config)
     config
@@ -110,6 +132,66 @@ object AppConfig:
     if browserUrl.startsWith("wss://") then "https://" + browserUrl.stripPrefix("wss://")
     else if browserUrl.startsWith("ws://") then "http://" + browserUrl.stripPrefix("ws://")
     else browserUrl
+
+  private def storageConfig(env: Map[String, String]): StorageConfig =
+    val mode = uploadMode(optional(env, "VESPER_UPLOAD_MODE"))
+    optional(env, "VESPER_STORAGE").getOrElse("disk") match
+      case "disk" => diskStorage(mode)
+      case "s3" => StorageConfig.S3(s3Settings(env), mode)
+      case other => throw IllegalArgumentException(s"VESPER_STORAGE must be disk or s3, got '$other'.")
+
+  private def diskStorage(mode: UploadMode): StorageConfig =
+    mode match
+      case UploadMode.Direct =>
+        throw IllegalArgumentException("VESPER_UPLOAD_MODE=direct requires VESPER_STORAGE=s3.")
+      case UploadMode.Proxy => StorageConfig.Disk(mode)
+
+  private def parseBytes(name: String, raw: Option[String], whenUnset: Long): Long =
+    raw.map(value => parseByteCount(name, value)).getOrElse(whenUnset)
+
+  private def parseByteCount(name: String, raw: String): Long =
+    raw.toLongOption.filter(_ >= 0L) match
+      case Some(value) => value
+      case None => throw IllegalArgumentException(s"$name must be a non-negative integer, got '$raw'.")
+
+  private def s3Settings(env: Map[String, String]): S3Settings =
+    S3Settings(
+      endpoint = parseEndpoint(required(env, "VESPER_S3_ENDPOINT")),
+      region = required(env, "VESPER_S3_REGION"),
+      bucket = parseBucket(required(env, "VESPER_S3_BUCKET")),
+      accessKey = required(env, "VESPER_S3_ACCESS_KEY"),
+      secretKey = required(env, "VESPER_S3_SECRET_KEY"),
+      pathStyle = parseFlag("VESPER_S3_PATH_STYLE")(required(env, "VESPER_S3_PATH_STYLE")),
+    )
+
+  private def uploadMode(raw: Option[String]): UploadMode =
+    raw.getOrElse("proxy") match
+      case "proxy" => UploadMode.Proxy
+      case "direct" => UploadMode.Direct
+      case other => throw IllegalArgumentException(s"VESPER_UPLOAD_MODE must be direct or proxy, got '$other'.")
+
+  private def optional(env: Map[String, String], name: String): Option[String] =
+    env.get(name).map(_.trim).filter(_.nonEmpty)
+
+  private def required(env: Map[String, String], name: String): String =
+    optional(env, name).getOrElse(throw IllegalArgumentException(s"$name is required when VESPER_STORAGE=s3."))
+
+  private def parseEndpoint(raw: String): URI =
+    if raw.contains('@') then refuseEndpoint("must not contain user info")
+    else
+      val uri = URI.create(raw)
+      val scheme = Option(uri.getScheme).getOrElse("")
+      if scheme != "http" && scheme != "https" || Option(uri.getHost).isEmpty then
+        refuseEndpoint("must be an http or https URL")
+      else uri
+
+  private def refuseEndpoint(reason: String): Nothing =
+    throw IllegalArgumentException(s"VESPER_S3_ENDPOINT $reason.")
+
+  private def parseBucket(raw: String): String =
+    if raw.contains('/') || raw.exists(_.isWhitespace) then
+      throw IllegalArgumentException("VESPER_S3_BUCKET must be a single bucket name.")
+    else raw
 
   private def credentials(key: Option[String], secret: Option[String]): Option[LiveKitCredentials] =
     for

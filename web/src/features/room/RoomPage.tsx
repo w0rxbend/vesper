@@ -22,6 +22,8 @@ import { LazyRoomCallArea } from "../call/lazyCall.tsx";
 import { useCallClock } from "../call/useCallClock.ts";
 import { PersonAvatar } from "../people/PersonAvatar.tsx";
 import { usePinnedRooms } from "../rooms/rooms.ts";
+import { RoomSearchBar } from "../search/RoomSearchBar.tsx";
+import { useRoomSearch } from "../search/useRoomSearch.ts";
 import { Composer } from "./Composer.tsx";
 import { RoomLog } from "./RoomLog.tsx";
 import { MEMBER_LIMIT, RoomSettingsDialog } from "./RoomSettingsDialog.tsx";
@@ -310,6 +312,7 @@ type LogPanelProps = { readonly room: Room; readonly title: string; readonly nam
 const LogPanel = memo(function LogPanel({ room, title, nameOf }: LogPanelProps) {
   const self = useSelf();
   const queue = useSendQueue(room.id);
+  const search = useRoomSearch(room);
   const [dragging, setDragging] = useState(false);
   const [dropped, setDropped] = useState<readonly File[]>([]);
   const takeDropped = useCallback(() => setDropped([]), []);
@@ -336,8 +339,28 @@ const LogPanel = memo(function LogPanel({ room, title, nameOf }: LogPanelProps) 
       onDrop={onDrop}
       className="relative flex min-h-0 flex-1 flex-col"
     >
-      <LogHeader room={room} nameOf={nameOf} />
-      <RoomLog room={room} selfId={self.id} nameOf={nameOf} pending={queue.pending} onRetry={queue.retry} onDiscard={queue.discard} />
+      <LogHeader room={room} nameOf={nameOf} onSearch={search.openSearch} />
+      {search.open ? (
+        <RoomSearchBar
+          query={search.query}
+          onQuery={search.setQuery}
+          announcement={search.announcement}
+          snippet={search.snippet}
+          notice={search.notice}
+          focusToken={search.focusToken}
+          onStep={search.step}
+          onClose={search.close}
+        />
+      ) : null}
+      <RoomLog
+        room={room}
+        selfId={self.id}
+        nameOf={nameOf}
+        pending={queue.pending}
+        onRetry={queue.retry}
+        onDiscard={queue.discard}
+        matches={search.matches}
+      />
       <Composer roomName={title} onSend={queue.send} dropped={dropped} onDroppedTaken={takeDropped} uploadErrors={queue.uploadErrors} />
       {dragging ? (
         <div className="pointer-events-none absolute inset-2 z-10 grid animate-fade place-items-center rounded-[20px] border-2 border-dashed border-accent bg-ink/80 text-sm font-semibold text-accent-soft">
@@ -348,7 +371,9 @@ const LogPanel = memo(function LogPanel({ room, title, nameOf }: LogPanelProps) 
   );
 });
 
-function LogHeader({ room, nameOf }: { readonly room: Room; readonly nameOf: (id: string) => string }) {
+type LogHeaderProps = { readonly room: Room; readonly nameOf: (id: string) => string; readonly onSearch: () => void };
+
+function LogHeader({ room, nameOf, onSearch }: LogHeaderProps) {
   const client = useQueryClient();
   const viewers = useQuery({
     queryKey: viewersKey(room.id),
@@ -358,8 +383,8 @@ function LogHeader({ room, nameOf }: { readonly room: Room; readonly nameOf: (id
   const here = (viewers.data ?? []).filter((id) => room.members.some((member) => member.id === id));
   const avatarOf = (id: string) => room.members.find((member) => member.id === id)?.avatarUrl ?? null;
   return (
-    // On phones the heading is for screen readers only, and the row shows only when someone is here.
-    <div className={cx("flex items-center gap-3 px-5 pt-1 pb-2 md:pt-5 md:pb-3.5", here.length === 0 && "max-md:hidden")}>
+    // Phones hide the heading visually. Search stays even when nobody else is here.
+    <div className="flex items-center gap-3 px-5 pt-1 pb-2 md:pt-5 md:pb-3.5">
       <h2 className="m-0 text-[17px] font-semibold max-md:sr-only">Room log</h2>
       {here.length === 0 ? null : (
         <div className="ms-auto flex items-center" role="img" aria-label={`Here now: ${joinNames(here.map(nameOf))}`}>
@@ -368,6 +393,13 @@ function LogHeader({ room, nameOf }: { readonly room: Room; readonly nameOf: (id
           ))}
         </div>
       )}
+      <IconButton
+        icon="search"
+        size="sm"
+        label="Search this room"
+        onClick={onSearch}
+        className={cx(here.length === 0 && "ms-auto")}
+      />
     </div>
   );
 }

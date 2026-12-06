@@ -5,6 +5,7 @@ import {
   contactListSchema,
   inviteListSchema,
   messagePageSchema,
+  messageSearchPageSchema,
   messageWindowSchema,
   roomListSchema,
   roomSchema,
@@ -152,6 +153,33 @@ describe("round 2 fields", () => {
     expect(delta.deletedIds).toEqual([A]);
     expect(bare.hasMore).toBeNull();
     expect(bare.deletedIds).toEqual([]);
+    expect(bare.hasOlder).toBeNull();
+    expect(bare.hasNewer).toBeNull();
+  });
+
+  it("keeps search snippet markers as text", () => {
+    const page = messageSearchPageSchema.parse({
+      hits: [
+        {
+          id: M,
+          room: { id: R, name: "Night" },
+          author: { id: A, handle: "ada", displayName: "Ada" },
+          createdAt: 1_700_000_000_000,
+          kind: "text",
+          snippet: "alpha \u0002ledger\u0003",
+          files: [{ id: B, originalName: "notes.pdf", snippet: "\u0002notes\u0003" }],
+        },
+      ],
+      hasMore: false,
+    });
+    expect(page.hits[0]?.snippet).toBe("alpha \u0002ledger\u0003");
+    expect(page.hits[0]?.files[0]?.snippet).toBe("\u0002notes\u0003");
+  });
+
+  it("reads the edges of an around window", () => {
+    const around = messageWindowSchema.parse({ messages: [message], hasOlder: true, hasNewer: false });
+    expect(around.hasOlder).toBe(true);
+    expect(around.hasNewer).toBe(false);
   });
 
   it("parses the new socket frames", () => {

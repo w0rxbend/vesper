@@ -64,18 +64,30 @@ final class MessageRoutes(
         case Left(refusal) => refusalResponse(refusal)
         case Right(fields) => toResponse(postText(accountId, roomId, fields).map(messageBody))
 
-  // `before` pages back through history, newest first; `after` is the cache delta, oldest first.
+  // `before` pages back, newest first. `after` is the delta, oldest first.
+  // `around` is the anchor with 25 on each side, newest first. One cursor only.
   private def listed(accountId: AccountId, roomId: UUID, params: Map[String, String]): HttpResponse =
-    (params.get("before"), params.get("after")) match
-      case (Some(_), Some(_)) => refusalResponse(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
-      case (before, None) =>
-        readCursor(before) match
-          case Left(refusal) => refusalResponse(refusal)
-          case Right(cursor) => pageResponse(accountId, roomId, cursor)
-      case (None, Some(after)) =>
-        MessageFields.messageId(after) match
-          case Left(refusal) => refusalResponse(refusal)
-          case Right(cursor) => deltaResponse(accountId, roomId, cursor)
+    (params.get("before"), params.get("after"), params.get("around")) match
+      case (None, None, None) => pageResponse(accountId, roomId, None)
+      case (Some(before), None, None) => beforeListed(accountId, roomId, before)
+      case (None, Some(after), None) => afterListed(accountId, roomId, after)
+      case (None, None, Some(around)) => aroundListed(accountId, roomId, around)
+      case _ => refusalResponse(MessageRefusal.Invalid(MessageRefusal.InvalidRequest))
+
+  private def beforeListed(accountId: AccountId, roomId: UUID, before: String): HttpResponse =
+    MessageFields.messageId(before) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(messageId) => pageResponse(accountId, roomId, Some(messageId))
+
+  private def afterListed(accountId: AccountId, roomId: UUID, after: String): HttpResponse =
+    MessageFields.messageId(after) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(messageId) => deltaResponse(accountId, roomId, messageId)
+
+  private def aroundListed(accountId: AccountId, roomId: UUID, around: String): HttpResponse =
+    MessageFields.messageId(around) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(messageId) => aroundResponse(accountId, roomId, messageId)
 
   private def postText(accountId: AccountId, roomId: UUID, fields: PostFields): Either[MessageRefusal, Message] =
     messages.post(new TextPost(newId(), RoomId(roomId.toString), accountId, fields.body, fields.clientMessageId))
@@ -100,6 +112,16 @@ final class MessageRoutes(
         body("deletedIds") = ujson.Arr.from(delta.deletedIds.map(id => ujson.Str(id.text)))
         ok(body.render())
 
+  private def aroundResponse(accountId: AccountId, roomId: UUID, messageId: MessageId): HttpResponse =
+    val room = RoomId(roomId.toString)
+    messages.around(accountId, room, messageId)((sql, page) => pageBody(sql, accountId, room, page)) match
+      case Left(refusal) => refusalResponse(refusal)
+      case Right(window) =>
+        val body = window.page
+        body("hasOlder") = window.hasOlder
+        body("hasNewer") = window.hasNewer
+        ok(body.render())
+
   private def readPost(rawJson: String): Either[MessageRefusal, PostFields] =
     JsonBody.fields(rawJson).left.map(fromAccount).flatMap(postFields)
 
@@ -113,11 +135,6 @@ final class MessageRoutes(
 
   private def field(obj: ujson.Obj, name: String): Either[MessageRefusal, String] =
     JsonBody.text(obj, name).left.map(fromAccount)
-
-  private def readCursor(raw: Option[String]): Either[MessageRefusal, Option[MessageId]] =
-    raw match
-      case None => Right(None)
-      case Some(raw) => MessageFields.messageId(raw).map(Some.apply)
 
   private def fromAccount(refusal: AccountRefusal): MessageRefusal =
     refusal match
@@ -162,7 +179,7 @@ final class MessageRoutes(
   private def filesFor(attached: Vector[AttachedFile], messageId: MessageId): Vector[FileJson] =
     attached.collect:
       case file if file.messageId == messageId =>
-        FileJson(file.id.text, file.originalName, file.mediaType)
+        FileJson(file.id.text, file.originalName, file.mediaType, file.byteSize)
 
   private def messageNode(message: Message, attached: Vector[FileJson], deletion: Option[DeletionRequest]): ujson.Obj =
     val rendered = ujson.Obj(
@@ -182,7 +199,12 @@ final class MessageRoutes(
     ujson.Arr(attached.map(fileNode)*)
 
   private def fileNode(file: FileJson): ujson.Obj =
-    ujson.Obj("id" -> file.id, "originalName" -> file.originalName, "mediaType" -> file.mediaType)
+    ujson.Obj(
+      "id" -> file.id,
+      "originalName" -> file.originalName,
+      "mediaType" -> file.mediaType,
+      "byteSize" -> file.byteSize.toDouble,
+    )
 
   private def deletionNode(request: DeletionRequest): ujson.Obj =
     ujson.Obj("id" -> request.id, "requesterId" -> request.requesterId.text)

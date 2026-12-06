@@ -111,7 +111,7 @@ final class RequestGuards(config: AppConfig, log: LoggingAdapter):
   val exceptions: ExceptionHandler =
     ExceptionHandler {
       case _: EntityStreamSizeException =>
-        complete(ApiError.response(StatusCodes.ContentTooLarge, "too_large", "Request body is too large."))
+        complete(ApiSupport.tooLarge)
       case failure: Exception =>
         extractRequest { request =>
           log.error(failure, "Request {} {} failed.", request.method.value, request.uri.path.toString)

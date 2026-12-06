@@ -51,6 +51,7 @@ class FileTests extends munit.FunSuite:
       assertEquals(listed("id").str, fileId)
       assertEquals(listed("originalName").str, "shot.png")
       assertEquals(listed("mediaType").str, "image/png")
+      assertEquals(listed("byteSize").num.toLong, PngBytes.length.toLong)
       val fetched = download(port, room.beaCookie, fileId)
       assertEquals(fetched.statusCode(), 200)
       assert(header(fetched, "content-type").startsWith("image/png"))

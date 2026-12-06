@@ -12,20 +12,24 @@ import com.worxbend.vesper.message.MessageId
 import com.worxbend.vesper.room.RoomId
 import com.worxbend.vesper.room.Rooms
 
-final class Files(store: Store, rooms: Rooms, disk: FileDisk):
+final class Files(store: Store, rooms: Rooms, blobs: BlobStore):
   def isMember(accountId: AccountId, roomId: RoomId): Boolean =
     store.read(sql => rooms.isMember(sql, roomId, accountId))
+
+  /** Attaches a file whose bytes are already at the published key. Does not publish or discard them. */
+  def attach(draft: FileDraft, storage: String, storageKey: String): Either[FileRefusal, StoredFile] =
+    store.transact(sql => insertStored(sql, draft, storage, storageKey))
 
   def save(draft: FileDraft): Either[FileRefusal, StoredFile] =
     val inserted =
       try store.transact(sql => insert(sql, draft))
       catch
         case failure: SQLException =>
-          disk.discard(draft.target.fileId)
+          blobs.discard(draft.target.fileId)
           throw failure
     inserted match
       case Left(refusal) =>
-        disk.discard(draft.target.fileId)
+        blobs.discard(draft.target.fileId)
         Left(refusal)
       case Right(stored) => publish(stored)
 
@@ -42,7 +46,7 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
     attached
 
   def discard(storedIds: Vector[FileId]): Unit =
-    storedIds.foreach(disk.discard)
+    storedIds.foreach(blobs.discard)
 
   // Files attach only to the uploader's own text message in a room they belong to,
   // so nobody can put a file under another member's name or on a call line.
@@ -51,13 +55,18 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
       "SELECT ?, ?, ?, ?, ? WHERE EXISTS (" +
       "SELECT 1 FROM messages WHERE id = ? AND room_id = ? AND author_id = ? AND kind = 'text') AND EXISTS (" +
       "SELECT 1 FROM memberships WHERE room_id = ? AND account_id = ?)"
+  private val InsertStored: String =
+    "INSERT INTO message_files(id, message_id, original_name, media_type, byte_size, storage, storage_key) " +
+      "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (" +
+      "SELECT 1 FROM messages WHERE id = ? AND room_id = ? AND author_id = ? AND kind = 'text') AND EXISTS (" +
+      "SELECT 1 FROM memberships WHERE room_id = ? AND account_id = ?)"
   private val CountForMessage: String = "SELECT COUNT(*) FROM message_files WHERE message_id = ?"
   private val SelectForMember: String =
     "SELECT f.id, f.message_id, f.original_name, f.media_type, f.byte_size " +
       "FROM message_files f JOIN messages msg ON msg.id = f.message_id " +
       "JOIN memberships mem ON mem.room_id = msg.room_id WHERE f.id = ? AND mem.account_id = ?"
   private val SelectAttachedPrefix: String =
-    "SELECT message_id, id, original_name, media_type FROM message_files WHERE message_id IN ("
+    "SELECT message_id, id, original_name, media_type, byte_size FROM message_files WHERE message_id IN ("
   private val SelectAttachedSuffix: String = ") ORDER BY rowid"
   private val DeleteFile: String = "DELETE FROM message_files WHERE id = ?"
   private val SelectIds: String = "SELECT id FROM message_files WHERE message_id = ?"
@@ -65,14 +74,14 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
 
   private def publish(stored: StoredFile): Either[FileRefusal, StoredFile] =
     try
-      disk.publish(stored.id)
+      blobs.publish(stored.id)
       Right(stored)
     catch case failure: IOException => compensate(stored.id, failure)
 
   private def compensate(fileId: FileId, failure: IOException): Nothing =
     try deleteRow(fileId)
     catch case cleanup: SQLException => failure.addSuppressed(cleanup)
-    try disk.discard(fileId)
+    try blobs.discard(fileId)
     catch case cleanup: IOException => failure.addSuppressed(cleanup)
     throw failure
 
@@ -89,6 +98,24 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
     else
       val inserted = sql.update(InsertFile, statement => bindInsert(statement, draft))
       if inserted == 1 then Right(storedOf(draft)) else Left(FileRefusal.Denied)
+
+  private def insertStored(
+    sql: Sql,
+    draft: FileDraft,
+    storage: String,
+    storageKey: String,
+  ): Either[FileRefusal, StoredFile] =
+    if attachedCount(sql, draft.target.messageId) >= FileLimits.FilesPerMessage then Left(FileRefusal.TooMany)
+    else placed(sql, draft, storage, storageKey)
+
+  private def placed(
+    sql: Sql,
+    draft: FileDraft,
+    storage: String,
+    storageKey: String,
+  ): Either[FileRefusal, StoredFile] =
+    val inserted = sql.update(InsertStored, statement => bindStored(statement, draft, storage, storageKey))
+    if inserted == 1 then Right(storedOf(draft)) else Left(FileRefusal.Denied)
 
   private def attachedCount(sql: Sql, messageId: MessageId): Long =
     sql.query(CountForMessage, statement => statement.setString(1, messageId.text), readCount)
@@ -116,6 +143,33 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
     val marks = List.fill(messageIds.length)("?").mkString(",")
     val sqlText = SelectAttachedPrefix + marks + SelectAttachedSuffix
     sql.query(sqlText, statement => bindMessages(statement, messageIds), readAttached)
+
+  private def bindStored(
+    statement: PreparedStatement,
+    draft: FileDraft,
+    storage: String,
+    storageKey: String,
+  ): Unit =
+    statement.setString(1, draft.target.fileId.text)
+    statement.setString(2, draft.target.messageId.text)
+    statement.setString(3, draft.originalName)
+    statement.setString(4, draft.mediaType)
+    statement.setLong(5, draft.byteSize)
+    bindStoredTail(statement, draft, storage, storageKey)
+
+  private def bindStoredTail(
+    statement: PreparedStatement,
+    draft: FileDraft,
+    storage: String,
+    storageKey: String,
+  ): Unit =
+    statement.setString(6, storage)
+    statement.setString(7, storageKey)
+    statement.setString(8, draft.target.messageId.text)
+    statement.setString(9, draft.target.roomId.text)
+    statement.setString(10, draft.target.accountId.text)
+    statement.setString(11, draft.target.roomId.text)
+    statement.setString(12, draft.target.accountId.text)
 
   private def bindInsert(statement: PreparedStatement, draft: FileDraft): Unit =
     statement.setString(1, draft.target.fileId.text)
@@ -170,4 +224,10 @@ final class Files(store: Store, rooms: Rooms, disk: FileDisk):
     else readAttachedRows(rows, attachedFrom(rows) :: loaded)
 
   private def attachedFrom(rows: ResultSet): AttachedFile =
-    AttachedFile(MessageId(rows.getString(1)), FileId(rows.getString(2)), rows.getString(3), rows.getString(4))
+    AttachedFile(
+      MessageId(rows.getString(1)),
+      FileId(rows.getString(2)),
+      rows.getString(3),
+      rows.getString(4),
+      rows.getLong(5),
+    )

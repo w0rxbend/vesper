@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "../../lib/api/schemas.ts";
-import { addedOwnSend, buildLogRows, countUnseen, dividerIndex, isNearBottom, lastMessageRow } from "./logModel.ts";
+import { addedOwnSend, buildLogRows, countUnseen, dividerIndex, isNearBottom, lastMessageRow, markerMessageId } from "./logModel.ts";
 import type { PendingSend } from "./useRoomMessages.ts";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
@@ -24,7 +24,7 @@ function message(n: number, authorId = BOB, change: Partial<Message> = {}): Mess
 }
 
 function pendingSend(n: number): PendingSend {
-  return { clientMessageId: uuid(2000 + n), body: `draft ${n}`, files: [], status: "sending", error: null };
+  return { clientMessageId: uuid(2000 + n), roomId: ROOM, body: `draft ${n}`, files: [], status: "sending", error: null };
 }
 
 const keys = (rows: ReturnType<typeof buildLogRows>) => rows.map((row) => row.key);
@@ -132,5 +132,13 @@ describe("following the end", () => {
   it("treats the last 120 pixels as the bottom", () => {
     expect(isNearBottom(2000, 1400, 500)).toBe(true);
     expect(isNearBottom(2000, 1300, 500)).toBe(false);
+  });
+
+  it("moves the read marker when the live tail is on screen", () => {
+    expect(markerMessageId({ atLatest: true, newestId: uuid(1), onLiveTail: true })).toBe(uuid(1));
+  });
+
+  it("does not move the read marker from an island that is not the live tail", () => {
+    expect(markerMessageId({ atLatest: true, newestId: uuid(1), onLiveTail: false })).toBeNull();
   });
 });

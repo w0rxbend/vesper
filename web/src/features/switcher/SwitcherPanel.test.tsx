@@ -67,15 +67,17 @@ describe("quick switcher", () => {
       "StandupGroup · 3 members",
       "Launch planGroup · 3 members",
       "Carol DiazBack at 3",
+      "Search messagesAcross every room",
     ]);
     expect(activeLabel(input)).toContain("Design sprint");
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("option", { name: /Search messages/ }).textContent).toContain("Search messages");
   });
 
   it("moves with the arrow keys, wrapping at both ends, and opens with Enter", () => {
     const { input, onSelect } = setup();
     fireEvent.keyDown(input, { key: "ArrowUp" });
-    expect(activeLabel(input)).toContain("Carol Diaz");
+    expect(activeLabel(input)).toContain("Search messages");
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(activeLabel(input)).toContain("Design sprint");
     fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -108,6 +110,17 @@ describe("quick switcher", () => {
     expect(input.getAttribute("aria-activedescendant")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("offers Search messages and selects that command", () => {
+    const { input, onSelect } = setup();
+    fireEvent.change(input, { target: { value: "search" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelect.mock.calls[0]?.[0]).toMatchObject({
+      kind: "command",
+      label: "Search messages",
+      command: "search-messages",
+    });
   });
 
   it("closes with Escape", () => {

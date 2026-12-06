@@ -18,8 +18,9 @@ import { useSelf } from "./session.tsx";
 import { useSocketStatus } from "./socket.tsx";
 import { useLiveNotices } from "./liveNotices.ts";
 
-// The quick switcher loads on first use (Ctrl/Cmd+K), so the shell does not carry it.
+// The quick switcher and message search load on first use, so the shell does not carry them.
 const QuickSwitcher = lazy(() => import("../features/switcher/QuickSwitcher.tsx"));
+const GlobalSearch = lazy(() => import("../features/search/GlobalSearch.tsx"));
 
 const SIDEBAR_ID = "room-sidebar";
 const SIDEBAR_KEY = "vesper.sidebar";
@@ -49,14 +50,22 @@ export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(readSidebarOpen);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switcherLoaded, setSwitcherLoaded] = useState(false);
+  const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const [messageSearchLoaded, setMessageSearchLoaded] = useState(false);
   const inSettings = useMatch("/settings/*") !== null;
   // On phones an open room takes the whole screen; its header has the way back.
   const inRoom = useMatch("/rooms/:roomId") !== null;
   const openSwitcher = useCallback(() => {
+    setMessageSearchOpen(false);
     setSwitcherLoaded(true);
     setSwitcherOpen(true);
   }, []);
-  useRoomShortcuts(openSwitcher);
+  const openMessageSearch = useCallback(() => {
+    setSwitcherOpen(false);
+    setMessageSearchLoaded(true);
+    setMessageSearchOpen(true);
+  }, []);
+  useRoomShortcuts(openSwitcher, openMessageSearch);
   useLiveNotices();
   const toggleSidebar = () =>
     setSidebarOpen((open) => {
@@ -90,7 +99,16 @@ export function AppShell() {
       {inRoom ? null : <MobileNav />}
       {switcherLoaded ? (
         <Suspense fallback={null}>
-          <QuickSwitcher open={switcherOpen} onClose={() => setSwitcherOpen(false)} />
+          <QuickSwitcher
+            open={switcherOpen}
+            onClose={() => setSwitcherOpen(false)}
+            onSearchMessages={openMessageSearch}
+          />
+        </Suspense>
+      ) : null}
+      {messageSearchLoaded ? (
+        <Suspense fallback={null}>
+          <GlobalSearch open={messageSearchOpen} onClose={() => setMessageSearchOpen(false)} />
         </Suspense>
       ) : null}
       <CallBarSlot />

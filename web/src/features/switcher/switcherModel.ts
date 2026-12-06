@@ -1,7 +1,7 @@
 import type { Bookmark, Contact, RoomSummary } from "../../lib/api/schemas.ts";
 import { fuzzyScore, roomMatch, roomTitle } from "../rooms/roomListModel.ts";
 
-/** One choice in the quick switcher: a room to open, or a person whose direct room to open. */
+/** One choice in the quick switcher: a room, a person, or a command such as message search. */
 export type SwitcherItem =
   | { readonly kind: "room"; readonly key: string; readonly label: string; readonly detail: string; readonly room: RoomSummary }
   | {
@@ -15,7 +15,22 @@ export type SwitcherItem =
       readonly directRoomId: string | null;
       /** Only contacts can have a direct room opened for them. */
       readonly isContact: boolean;
+    }
+  | {
+      readonly kind: "command";
+      readonly key: string;
+      readonly label: string;
+      readonly detail: string;
+      readonly command: "search-messages";
     };
+
+const SEARCH_COMMAND: SwitcherItem = {
+  kind: "command",
+  key: "command-search-messages",
+  label: "Search messages",
+  detail: "Across every room",
+  command: "search-messages",
+};
 
 export type SwitcherGroup = { readonly label: string; readonly items: readonly SwitcherItem[] };
 
@@ -115,5 +130,22 @@ export function buildSwitcher(source: SwitcherSource, rawQuery: string): readonl
       items: query.length === 0 ? [] : rank(contacts, (person) => personScore(person, query), PEOPLE_LIMIT).map((person) => personItem(person, "contact")),
     },
   ];
-  return groups.filter((group) => group.items.length > 0);
+  return withSearchCommand(
+    groups.filter((group) => group.items.length > 0),
+    query,
+  );
+}
+
+/** Shown with an empty box, and when the query is the start of "search" or "messages". */
+function wantsSearchCommand(query: string): boolean {
+  if (query.length === 0) return true;
+  if (query.length < 3) return false;
+  const needle = query.toLowerCase();
+  return "search".startsWith(needle) || "messages".startsWith(needle) || "search messages".startsWith(needle);
+}
+
+function withSearchCommand(groups: readonly SwitcherGroup[], query: string): readonly SwitcherGroup[] {
+  if (!wantsSearchCommand(query)) return groups;
+  const actions: SwitcherGroup = { label: "Actions", items: [SEARCH_COMMAND] };
+  return query.length === 0 ? [...groups, actions] : [actions, ...groups];
 }

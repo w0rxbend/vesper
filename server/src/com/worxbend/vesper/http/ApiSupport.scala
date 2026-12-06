@@ -6,6 +6,7 @@ import org.apache.pekko.http.scaladsl.model.ContentTypes
 import org.apache.pekko.http.scaladsl.model.HttpEntity
 import org.apache.pekko.http.scaladsl.model.HttpResponse
 import org.apache.pekko.http.scaladsl.model.MediaTypes
+import org.apache.pekko.http.scaladsl.model.RequestEntity
 import org.apache.pekko.http.scaladsl.model.StatusCodes
 import org.apache.pekko.http.scaladsl.server.Directives.*
 import org.apache.pekko.http.scaladsl.server.Route
@@ -53,12 +54,23 @@ final class ApiSupport(sessions: Sessions, val cookie: SessionCookie, val databa
   def jsonBody(inner: String => Route): Route =
     withSizeLimit(ApiSupport.JsonBodyLimitBytes):
       extractRequestEntity: requestEntity =>
-        if requestEntity.isKnownEmpty then inner("")
-        else if requestEntity.contentType.mediaType != MediaTypes.`application/json` then
-          complete(ApiSupport.notJson)
-        else
-          entity(as[String]): raw =>
-            if raw.isEmpty then inner("") else inner(raw)
+        jsonEntity(requestEntity, inner)
+
+  // Refuse from Content-Length before the unmarshaller subscribes. Opening an
+  // oversized entity fails the stream and can reset the socket before the 413.
+  private def jsonEntity(requestEntity: RequestEntity, inner: String => Route): Route =
+    if requestEntity.isKnownEmpty then inner("")
+    else if requestEntity.contentType.mediaType != MediaTypes.`application/json` then
+      complete(ApiSupport.notJson)
+    else if declaredOverLimit(requestEntity) then complete(ApiSupport.tooLarge)
+    else readJson(inner)
+
+  private def declaredOverLimit(requestEntity: RequestEntity): Boolean =
+    requestEntity.contentLengthOption.exists(_ > ApiSupport.JsonBodyLimitBytes)
+
+  private def readJson(inner: String => Route): Route =
+    entity(as[String]): raw =>
+      if raw.isEmpty then inner("") else inner(raw)
 
 object ApiSupport:
   val JsonBodyLimitBytes: Long = 64L * 1024L
@@ -68,6 +80,9 @@ object ApiSupport:
 
   val notJson: HttpResponse =
     ApiError.response(StatusCodes.UnsupportedMediaType, "unsupported_type", "Request body must be application/json.")
+
+  val tooLarge: HttpResponse =
+    ApiError.response(StatusCodes.ContentTooLarge, "too_large", "Request body is too large.")
 
   def ok(body: String): HttpResponse =
     HttpResponse(StatusCodes.OK, entity = HttpEntity(ContentTypes.`application/json`, body))

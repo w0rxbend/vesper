@@ -1,5 +1,6 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { Message, MessageFile } from "../api/schemas.ts";
+import type { HistoryBlock } from "./historyBlocks.ts";
 
 /*
   One IndexedDB database per signed-in account, named vesper-{accountId}. It is a cache of what
@@ -25,21 +26,39 @@ export type RoomMeta = {
   readonly syncedThrough: string | null;
   /** When `syncedThrough` was last advanced; tombstones expire after 30 days, so an older sync starts over. */
   readonly syncedAt: number;
-  /** The oldest message of the room is stored, so no older page exists. */
+  /** The oldest message of the live tail is stored, so no older page of that tail exists. */
   readonly reachedStart: boolean;
+  /**
+   * Separate gap-free stretches. Absent means the stored rows are one block in index order.
+   * Optional on purpose: RoomMeta is schemaless, so this needs no database version bump.
+   */
+  readonly blocks?: readonly HistoryBlock[];
 };
 
 export type OutboxState = "queued" | "sending" | "uploading" | "failed";
+
+/**
+ * A file the outbox will upload. The bytes stay in the upload manager (or are picked again after a
+ * reload). Storing the File here would copy a multi-gigabyte blob into IndexedDB.
+ * Part progress is not here: `uploaded` counts finished files, and the upload session counts parts.
+ * Old rows stored a File; readers copy these fields and the next write drops the blob.
+ */
+export type OutboxAttachment = {
+  readonly name: string;
+  readonly size: number;
+  readonly lastModified: number;
+  readonly type: string;
+};
 
 /** A message written on this device and not yet confirmed by the server, with its files. */
 export type OutboxEntry = {
   readonly clientMessageId: string;
   readonly roomId: string;
   readonly body: string;
-  readonly files: readonly File[];
+  readonly files: readonly OutboxAttachment[];
   readonly createdAt: number;
   readonly state: OutboxState;
-  /** How many files already uploaded, in order. */
+  /** How many whole files already finished, in order. */
   readonly uploaded: number;
   readonly error: string | null;
   readonly attempts: number;

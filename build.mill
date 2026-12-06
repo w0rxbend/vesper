@@ -28,6 +28,8 @@ object server extends ScalaModule {
     mvn"org.bouncycastle:bcprov-jdk18on:1.80",
     mvn"com.lihaoyi::upickle:4.1.0",
     mvn"io.livekit:livekit-server:0.10.0",
+    mvn"software.amazon.awssdk:s3:2.60.0",
+    mvn"software.amazon.awssdk:url-connection-client:2.60.0",
   )
   def mainClass = Some("com.worxbend.vesper.App")
 
